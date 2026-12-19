@@ -191,11 +191,19 @@ def wait_for_rows(expected: int, timeout_s: int, token: str, conn_id: str,
     deadline = time.time() + timeout_s
     state: dict = {}
     while time.time() < deadline:
+        # /initial-load/status only tracks retry-initial-load; the checkpoint
+        # view below reflects the tasks enqueued by activate.
         try:
-            status = http("GET", f"/api/v1/connections/{conn_id}/initial-load/status", token=token)
-            log(f"initial-load status: {json.dumps(status)[:400]}")
+            il = http("GET", f"/api/v1/connections/{conn_id}/initial-load", token=token)
+            tables = [
+                {k: t.get(k) for k in ("source_table", "chunk_seq", "status",
+                                       "rows_written", "error")}
+                for t in (il.get("tables") or [])
+            ]
+            log(f"initial-load: completed={il.get('initial_load_completed')} "
+                f"rows={il.get('total_rows_written')} checkpoints={json.dumps(tables)[:600]}")
         except ApiError as exc:
-            log(f"initial-load status unavailable: {exc}")
+            log(f"initial-load checkpoints unavailable: {exc}")
         state = iceberg_state()
         log(f"iceberg: {json.dumps(state)[:600]}")
         rows_ok = state.get("rows") == expected
@@ -227,13 +235,16 @@ def phase_platform() -> str:
     return token
 
 
-def find_definition(defs: list, *needles: str) -> dict:
+def find_definition(defs: list, connector_types: tuple[str, ...], category: str) -> dict:
+    # Match on the exact type: a substring search over the whole definition
+    # picks "Amazon S3" (type s3) for "iceberg" because its default warehouse
+    # is s3://iceberg-warehouse/, and s3 destinations cannot take Iceberg loads.
     for d in defs:
-        blob = json.dumps(d).lower()
-        if all(n in blob for n in needles):
+        if (str(d.get("connector_type", "")).lower() in connector_types
+                and str(d.get("category", "")).lower() == category):
             return d
-    raise ApiError(f"no connector definition matching {needles}; have: "
-                   f"{[d.get('connector_name') or d.get('name') for d in defs]}")
+    raise ApiError(f"no {category} connector definition of type {connector_types}; have: "
+                   f"{[(d.get('connector_name'), d.get('connector_type'), d.get('category')) for d in defs]}")
 
 
 def def_id(d: dict) -> str:
@@ -243,8 +254,9 @@ def def_id(d: dict) -> str:
 def phase_pipeline(token: str) -> str:
     defs = items(http("GET", "/api/v1/connector-definitions?limit=100", token=token))
     record("platform", len(defs) >= 4, f"{len(defs)} connector definitions seeded")
-    mysql_def = find_definition(defs, "mysql", "source")
-    ice_def = find_definition(defs, "iceberg", "destination")
+    mysql_def = find_definition(defs, ("mysql",), "source")
+    ice_def = find_definition(defs, ("iceberg",), "destination")
+    log(f"using definitions {mysql_def.get('connector_name')} / {ice_def.get('connector_name')}")
 
     src = http("POST", "/api/v1/sources", {
         "source_name": "e2e-mysql",

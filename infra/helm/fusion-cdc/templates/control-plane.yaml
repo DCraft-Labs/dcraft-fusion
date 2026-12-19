@@ -78,6 +78,9 @@ spec:
               value: {{ include "fusion-cdc.image" (dict "global" .Values.global "image" .Values.transformWorker.image "ctx" .) | quote }}
             - name: COMMITTER_SERVICE_ACCOUNT
               value: {{ include "fusion-cdc.cdcWorkers.serviceAccountName" . | quote }}
+            {{/* transform_scaler.py defaults to "fusion-transform-worker". */}}
+            - name: TRANSFORM_WORKER_DEPLOYMENT_NAME
+              value: {{ printf "%s-transform-worker" (include "fusion-cdc.fullname" .) | quote }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
