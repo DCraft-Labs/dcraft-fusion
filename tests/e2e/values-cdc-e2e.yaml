@@ -1,0 +1,57 @@
+# E2E overrides layered on top of infra/local-dev/k8s/values-cdc-local.yaml.
+# Target: a single kind node on a GitHub-hosted runner (4 vCPU / 16 GB).
+#
+# The dcraft-local LimitRange caps every container at 2Gi memory, so the
+# chart's default transform-worker sizing (2Gi request / 4Gi limit) would be
+# rejected at admission. Keep every container at or under 2Gi here.
+controlPlane:
+  # Image CMD runs 4 uvicorn workers; local-dev patches it down to 1 to fit a
+  # 3Gi VM. On a 16 GB runner we keep the real CMD and give it headroom.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 2000m
+      memory: 2Gi
+
+transformWorker:
+  enabled: true
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      cpu: 2000m
+      memory: 2Gi
+  config:
+    cdcConsumerConcurrency: "2"
+    duckdbThreads: "1"
+    duckdbMemoryLimit: 1GB
+  env:
+    LOG_LEVEL: "INFO"
+    PYTHONUNBUFFERED: "1"
+    INITIAL_LOAD_ADAPTIVE_MAX_CHUNK: "20000"
+
+cdcWorkers:
+  postgres:
+    enabled: false
+  mysql:
+    enabled: true
+    replicas: 1
+    storage: 1Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 1000m
+        memory: 512Mi
+  mongodb:
+    enabled: false
+
+committer:
+  env:
+    LOG_LEVEL: "INFO"
+    PYTHONUNBUFFERED: "1"
