@@ -219,7 +219,7 @@ def phase_platform() -> str:
             time.sleep(5)
     record("platform", health.get("status") == "healthy", f"/health -> {health}")
 
-    tok = http("POST", "/api/v1/login", {"username": "admin", "password": "Admin@123"})
+    tok = http("POST", "/api/v1/auth/login", {"username": "admin", "password": "Admin@123"})
     token = tok.get("access_token") if isinstance(tok, dict) else None
     record("platform", bool(token), "admin login returns an access token")
     if not token:
@@ -257,8 +257,10 @@ def phase_pipeline(token: str) -> str:
     source_id = src["source_id"]
     record("pipeline", True, f"created MySQL source {source_id}")
 
-    test = http("POST", f"/api/v1/sources/{source_id}/test-connection", {}, token=token)
-    record("pipeline", bool(test.get("success", test.get("ok", True))),
+    # No body: an explicit body is treated as an override test and does not
+    # persist the result onto the source.
+    test = http("POST", f"/api/v1/sources/{source_id}/test-connection", token=token)
+    record("pipeline", test.get("status") == "success",
            f"source test-connection -> {json.dumps(test)[:300]}")
 
     disc = http("POST", f"/api/v1/sources/{source_id}/discover", {}, token=token)
@@ -275,8 +277,8 @@ def phase_pipeline(token: str) -> str:
     record("pipeline", True, f"created Iceberg destination {dest_id}")
 
     try:
-        dtest = http("POST", f"/api/v1/destinations/{dest_id}/test-connection", {}, token=token)
-        record("pipeline", bool(dtest.get("success", dtest.get("ok", True))),
+        dtest = http("POST", f"/api/v1/destinations/{dest_id}/test-connection", token=token)
+        record("pipeline", dtest.get("status") == "success",
                f"destination test-connection -> {json.dumps(dtest)[:300]}")
     except ApiError as exc:
         record("pipeline", False, f"destination test-connection error: {exc}")
