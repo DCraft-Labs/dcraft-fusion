@@ -422,6 +422,7 @@ metadata:
 spec:
   type: ExternalName
   externalName: postgres.dcraft-local.svc.cluster.local
+---
 
 # ═════════════════════════════════════════════════════════════════════════════
 # v1.2.10 — Local-dev source/destination infrastructure pods.
