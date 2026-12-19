@@ -4,6 +4,32 @@ All notable changes to DCraft Fusion (public repo) are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/) and
 uses [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] — 2026-12-19
+
+### Coordinated release with fusion-cdc-engine v1.6.0
+
+Points charts + local-dev pins at the v1.6.0 CDC engine images built from
+the latest tested engine code (pyiceberg 0.11.1, Mongo struct/list
+columns and multi-document schema sampling, schema-drift and DECIMAL
+fixes, transform-scaler default, checkpoint session reuse). The engine
+also publishes a new amd64 `fusion-cdc-worker-rust` image, not yet used
+by these charts.
+
+### Helm (fusion-cdc)
+- Chart.yaml / appVersion / example image tags → 1.6.0.
+
+### Helm (dcraft-fusion)
+- Chart.yaml / appVersion / default image tags → 1.6.0.
+
+### Local-dev / infra
+- deploy.ps1, values-cdc-local.yaml, values-fusion-local.yaml pinned to 1.6.0.
+- 00-infra.yaml: missing `---` after the postgres-dest Service (it and the
+  mysql-source-init ConfigMap were never created); MinIO and mc moved to
+  `cgr.dev/chainguard/minio` / `minio-client` (the docker.io/quay.io
+  `minio/*` images are gone).
+- values-fusion-local.yaml: removed a stray control character that made
+  Helm reject the file.
+
 ## [1.5.0] — 2026-07-28
 
 ### Coordinated release with fusion-cdc-engine v1.5.0 — Phase 0–3c
