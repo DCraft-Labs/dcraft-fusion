@@ -41,6 +41,12 @@ transformWorker:
     INITIAL_LOAD_ADAPTIVE_MAX_CHUNK: "20000"
 
 cdcWorkers:
+  env:
+    # The cdc-worker only checks its transform-bridge flush thresholds when the
+    # next binlog row event arrives, so once the source goes quiet anything
+    # staged below TRANSFORM_BRIDGE_FLUSH_SIZE (default 200) is never sent.
+    # The test's CDC burst is ~310 events; flush every event instead.
+    TRANSFORM_BRIDGE_FLUSH_SIZE: "1"
   postgres:
     enabled: false
   mysql:
