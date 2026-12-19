@@ -335,20 +335,46 @@ def seed_mysql() -> int:
     return count
 
 
-def apply_cdc_changes() -> tuple[int, int]:
+def mysql_counts(label: str) -> tuple[int, int]:
+    total = int(mysql("SELECT COUNT(*) FROM customers;").strip())
+    us = int(mysql("SELECT COUNT(*) FROM customers WHERE country = 'US';").strip())
+    log(f"MySQL after {label}: {total} rows, {us} with country=US")
+    return total, us
+
+
+# Inserts and updates/deletes are applied as two verified steps: the
+# transform-worker stages insert-only CDC batches for the async Iceberg
+# committer but commits updates/deletes directly, so a delete of a row inserted
+# moments earlier can run before that insert is committed and match nothing.
+def apply_cdc_inserts() -> tuple[int, int]:
     mysql(
         "SET SESSION cte_max_recursion_depth = 100000;\n"
         "INSERT INTO customers (email, full_name, country) "
         "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq "
         f"WHERE n < {CDC_INSERTS}) "
         "SELECT CONCAT('cdc', n, '@e2e.test'), CONCAT('Cdc ', n), 'IN' FROM seq;\n"
+    )
+    return mysql_counts(f"{CDC_INSERTS} CDC inserts")
+
+
+def apply_cdc_updates_deletes() -> tuple[int, int]:
+    mysql(
         f"UPDATE customers SET country = 'US' ORDER BY id LIMIT {CDC_UPDATES};\n"
         f"DELETE FROM customers WHERE country = 'IN' ORDER BY id DESC LIMIT {CDC_DELETES};\n"
     )
-    total = int(mysql("SELECT COUNT(*) FROM customers;").strip())
-    us = int(mysql("SELECT COUNT(*) FROM customers WHERE country = 'US';").strip())
-    log(f"MySQL after CDC changes: {total} rows, {us} with country=US")
-    return total, us
+    return mysql_counts(f"{CDC_UPDATES} CDC updates + {CDC_DELETES} deletes")
+
+
+def verify_cdc(step: str, expected: tuple[int, int], timeout_s: int,
+               token: str, conn_id: str) -> bool:
+    total, us = expected
+    state = wait_for_rows(total, timeout_s, token, conn_id, expected_us=us)
+    ok = state.get("rows") == total and state.get("us_rows") == us
+    record("cdc", ok,
+           f"{step}: Iceberg has {state.get('rows')} rows / {state.get('us_rows')} US, "
+           f"expected {total} / {us}"
+           + (f" (error: {state['error']})" if state.get("error") else ""))
+    return ok
 
 
 def write_summary() -> None:
@@ -381,12 +407,10 @@ def main() -> int:
         if state.get("rows") != expected:
             return finish()
 
-        total, us = apply_cdc_changes()
-        state = wait_for_rows(total, args.cdc_timeout, token, conn_id, expected_us=us)
-        record("cdc", state.get("rows") == total and state.get("us_rows") == us,
-               f"Iceberg has {state.get('rows')} rows / {state.get('us_rows')} US, "
-               f"expected {total} / {us}"
-               + (f" (error: {state['error']})" if state.get("error") else ""))
+        if not verify_cdc("inserts", apply_cdc_inserts(), args.cdc_timeout, token, conn_id):
+            return finish()
+        verify_cdc("updates + deletes", apply_cdc_updates_deletes(), args.cdc_timeout,
+                   token, conn_id)
     except Exception as exc:  # noqa: BLE001 - surface every failure in the summary
         record("harness", False, f"{type(exc).__name__}: {exc}")
     return finish()

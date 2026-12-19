@@ -39,6 +39,11 @@ transformWorker:
     LOG_LEVEL: "INFO"
     PYTHONUNBUFFERED: "1"
     INITIAL_LOAD_ADAPTIVE_MAX_CHUNK: "20000"
+    # Lanes are picked before a batch's ops are known; an UPDATE/DELETE batch
+    # whose lane loses the per-connection lock is left pending until
+    # XAUTOCLAIM reclaims it after CDC_CONN_LOCK_TTL_S (120s). One lane keeps
+    # the test's per-connection apply order deterministic and prompt.
+    CDC_PURE_INSERT_MAX_LANES: "1"
 
 cdcWorkers:
   env:
