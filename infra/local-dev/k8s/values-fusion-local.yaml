@@ -24,7 +24,7 @@ controlPlaneKernel:
       cpu: 250m
       memory: 256Mi
 
-# Official nginx image runs as root on port 80 Ã¢â‚¬â€ disable non-root for local smoke.
+# Official nginx image runs as root on port 80 - disable non-root for local smoke.
 web:
   image:
     tag: "1.6.0"
