@@ -121,9 +121,11 @@ def kubectl(*args: str, input_text: str | None = None, check: bool = True) -> st
 
 
 def mysql(sql: str) -> str:
+    # mysqld's socket is /var/lib/mysql/mysql.sock but the client defaults to
+    # /var/run/mysqld/mysqld.sock, so connect over TCP.
     return kubectl(
         "exec", "-i", "deploy/mysql-source", "--",
-        "mysql", "-uroot", "-proot", "-N", "-B", "test",
+        "mysql", "-h127.0.0.1", "-uroot", "-proot", "-N", "-B", "test",
         input_text=sql,
     )
 
