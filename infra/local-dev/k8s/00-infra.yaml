@@ -653,9 +653,14 @@ spec:
       labels:
         app: minio
     spec:
+      # MinIO no longer publishes public images on Docker Hub or quay.io
+      # (minio/minio and minio/mc pulls fail with "repository does not
+      # exist"). Chainguard's free image runs as UID 65532, hence fsGroup.
+      securityContext:
+        fsGroup: 65532
       containers:
         - name: minio
-          image: minio/minio:latest
+          image: cgr.dev/chainguard/minio:latest
           args: ["server", "/data", "--console-address", ":9001"]
           env:
             - name: MINIO_ROOT_USER
@@ -723,7 +728,8 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: mc
-          image: minio/mc:latest
+          # -dev variant: the init script needs a shell.
+          image: cgr.dev/chainguard/minio-client:latest-dev
           env:
             - name: MC_HOST_local
               value: "http://minioadmin:minioadmin@minio:9000"
