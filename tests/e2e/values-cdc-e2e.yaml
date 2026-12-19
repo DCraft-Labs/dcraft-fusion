@@ -14,6 +14,12 @@ controlPlane:
     limits:
       cpu: 2000m
       memory: 2Gi
+  env:
+    # The in-process transform scaler defaults to scale-to-zero; its CDC
+    # signal (XPENDING) is 0 while no worker is running, so it would never
+    # scale back up for CDC traffic. Keep the single replica the test uses.
+    TRANSFORM_SCALER_MIN_REPLICAS: "1"
+    TRANSFORM_SCALER_MAX_REPLICAS: "1"
 
 transformWorker:
   enabled: true
