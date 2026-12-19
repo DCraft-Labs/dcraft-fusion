@@ -18,7 +18,7 @@ on:
         default: local
       version:
         description: "Image tag (and OCI chart version when chart_source=oci)"
-        default: "1.5.0"
+        default: "1.6.0"
       preview_minutes:
         description: "Keep the stack up behind Cloudflare quick tunnels for N minutes after the test (0 = off, max 300)"
         default: "0"
@@ -43,7 +43,7 @@ permissions:
 env:
   NS: dcraft-local
   CHART_SOURCE: ${{ inputs.chart_source || 'local' }}
-  VERSION: ${{ inputs.version || '1.5.0' }}
+  VERSION: ${{ inputs.version || '1.6.0' }}
   PREVIEW_MINUTES: ${{ inputs.preview_minutes || '0' }}
 
 jobs:

@@ -28,7 +28,7 @@ import urllib.request
 NS = os.environ.get("E2E_NAMESPACE", "dcraft-local")
 API = os.environ.get("E2E_CDC_API", "http://127.0.0.1:18000")
 VERIFY_IMAGE = os.environ.get(
-    "E2E_VERIFY_IMAGE", "ghcr.io/dcraft-labs/fusion-cdc-transform-worker:1.5.0"
+    "E2E_VERIFY_IMAGE", "ghcr.io/dcraft-labs/fusion-cdc-transform-worker:1.6.0"
 )
 SEED_ROWS = int(os.environ.get("E2E_SEED_ROWS", "5000"))
 CDC_INSERTS = 250
