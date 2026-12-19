@@ -1,0 +1,209 @@
+name: E2E (kind)
+
+# Deploys the whole stack (dcraft-fusion + fusion-cdc + MySQL / Postgres /
+# Redis / MinIO / Nessie) into a throwaway kind cluster on a free GitHub
+# runner, then drives a real MySQL -> Iceberg pipeline through the API and
+# asserts on the rows that land in Iceberg (initial load + CDC).
+#
+# Optional preview: set preview_minutes > 0 on a manual run to keep the
+# stack up and expose the UIs through free Cloudflare quick tunnels.
+
+on:
+  workflow_dispatch:
+    inputs:
+      chart_source:
+        description: "Install charts from this checkout (local) or the published OCI registry (oci)"
+        type: choice
+        options: [local, oci]
+        default: local
+      version:
+        description: "Image tag (and OCI chart version when chart_source=oci)"
+        default: "1.5.0"
+      preview_minutes:
+        description: "Keep the stack up behind Cloudflare quick tunnels for N minutes after the test (0 = off, max 300)"
+        default: "0"
+  push:
+    branches: ["e2e/**"]
+  pull_request:
+    paths:
+      - "infra/helm/**"
+      - "infra/local-dev/k8s/**"
+      - "tests/e2e/**"
+      - ".github/workflows/e2e.yml"
+  schedule:
+    - cron: "30 2 * * *"
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NS: dcraft-local
+  CHART_SOURCE: ${{ inputs.chart_source || 'local' }}
+  VERSION: ${{ inputs.version || '1.5.0' }}
+  PREVIEW_MINUTES: ${{ inputs.preview_minutes || '0' }}
+
+jobs:
+  e2e:
+    name: kind e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free runner disk (large CDC images)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: e2e
+          wait: 120s
+
+      - name: Apply infra (Postgres, Redis, MySQL, MinIO, Nessie)
+        run: |
+          set -euo pipefail
+          sed -e 's#${DCRAFT_PGDATA_HOSTPATH}#/var/dcraft/postgres-data#' \
+              -e 's#${DCRAFT_REDISDATA_HOSTPATH}#/var/dcraft/redis-data#' \
+              infra/local-dev/k8s/00-infra.yaml > /tmp/00-infra.yaml
+          kubectl apply -f /tmp/00-infra.yaml
+          # Not exercised by this test; keep the node's memory for the pipeline.
+          kubectl -n "$NS" scale deploy/mongo-source deploy/trino --replicas=0
+          for d in postgres redis mysql-source minio; do
+            kubectl -n "$NS" rollout status "deploy/$d" --timeout=300s
+          done
+          kubectl -n "$NS" wait --for=condition=complete job/minio-init-bucket --timeout=300s
+          kubectl -n "$NS" rollout status deploy/nessie --timeout=420s
+
+      - name: Install dcraft-fusion chart
+        run: |
+          set -euo pipefail
+          if [ "$CHART_SOURCE" = "oci" ]; then
+            CHART="oci://ghcr.io/dcraft-labs/charts/dcraft-fusion --version $VERSION"
+          else
+            CHART="infra/helm/dcraft-fusion"
+          fi
+          helm upgrade --install fusion $CHART -n "$NS" \
+            -f infra/helm/dcraft-fusion/examples/values-minimal.yaml \
+            -f infra/local-dev/k8s/values-fusion-local.yaml \
+            --set global.secrets.existingSecret=fusion-secrets \
+            --set externalRedis.addr=redis:6379 \
+            --set controlPlaneKernel.image.tag="$VERSION" \
+            --set web.image.tag="$VERSION" \
+            --wait --timeout 10m
+
+      - name: Install fusion-cdc chart
+        run: |
+          set -euo pipefail
+          if [ "$CHART_SOURCE" = "oci" ]; then
+            CHART="oci://ghcr.io/dcraft-labs/charts/fusion-cdc --version $VERSION"
+          else
+            CHART="infra/helm/fusion-cdc"
+          fi
+          helm upgrade --install fusion-cdc $CHART -n "$NS" \
+            -f infra/helm/fusion-cdc/examples/values-minimal.yaml \
+            -f infra/local-dev/k8s/values-cdc-local.yaml \
+            -f tests/e2e/values-cdc-e2e.yaml \
+            --set global.secrets.existingSecret=fusion-cdc-secrets \
+            --set externalRedis.url=redis://redis:6379/0 \
+            --set controlPlane.image.tag="$VERSION" \
+            --set cdcWorkers.image.tag="$VERSION" \
+            --set frontend.image.tag="$VERSION" \
+            --set transformWorker.image.tag="$VERSION" \
+            --set committer.image.tag="$VERSION" \
+            --timeout 10m
+
+      - name: Wait for every workload
+        run: |
+          set -euo pipefail
+          kubectl -n "$NS" wait --for=condition=available deploy --all --timeout=900s
+          for sts in $(kubectl -n "$NS" get sts -o name); do
+            kubectl -n "$NS" rollout status "$sts" --timeout=600s
+          done
+          kubectl -n "$NS" get pods -o wide
+
+      - name: Port-forward services
+        run: |
+          set -euo pipefail
+          pf() { nohup kubectl -n "$NS" port-forward "svc/$1" "$2" >"/tmp/pf-$1.log" 2>&1 & }
+          pf fusion-cdc-control-plane 18000:8000
+          pf fusion-cdc-frontend 8090:8080
+          pf fusion-dcraft-fusion-web 8088:80
+          pf fusion-dcraft-fusion-control-plane-kernel 18080:8080
+          sleep 5
+
+      - name: Smoke - every UI and API answers
+        run: |
+          set -euo pipefail
+          check() {
+            for i in $(seq 1 30); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' "$2" || true)"
+              if [ "$code" = "200" ]; then echo "OK   $1 $2"; return 0; fi
+              sleep 4
+            done
+            echo "FAIL $1 $2 (last HTTP $code)"; return 1
+          }
+          check "fusion kernel"      http://127.0.0.1:18080/healthz
+          check "fusion web"         http://127.0.0.1:8088/
+          check "cdc control-plane"  http://127.0.0.1:18000/health
+          check "cdc frontend"       http://127.0.0.1:8090/
+
+      - name: Pipeline e2e (MySQL -> Iceberg, initial load + CDC)
+        env:
+          E2E_VERIFY_IMAGE: ghcr.io/dcraft-labs/fusion-cdc-transform-worker:${{ env.VERSION }}
+        run: python3 tests/e2e/run_cdc_e2e.py --initial-timeout 900 --cdc-timeout 600
+
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p /tmp/diag
+          kubectl -n "$NS" get all,pvc,events -o wide > /tmp/diag/resources.txt 2>&1 || true
+          kubectl -n "$NS" describe pods > /tmp/diag/describe-pods.txt 2>&1 || true
+          for p in $(kubectl -n "$NS" get pods -o name); do
+            n="${p#pod/}"
+            kubectl -n "$NS" logs "$p" --all-containers --tail=500 > "/tmp/diag/$n.log" 2>&1 || true
+            kubectl -n "$NS" logs "$p" --all-containers --previous --tail=200 > "/tmp/diag/$n.previous.log" 2>/dev/null || true
+          done
+          cp /tmp/pf-*.log /tmp/diag/ 2>/dev/null || true
+          echo "### Pods" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          kubectl -n "$NS" get pods -o wide >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-diagnostics
+          path: /tmp/diag
+          retention-days: 7
+
+      - name: Preview - expose UIs via Cloudflare quick tunnels
+        if: always() && env.PREVIEW_MINUTES != '0'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+          echo "## Live preview (up for ${PREVIEW_MINUTES} min)" >> "$GITHUB_STEP_SUMMARY"
+          for target in "CDC UI=8090" "CDC API=18000" "Fusion web=8088"; do
+            label="${target%%=*}"; port="${target##*=}"
+            log="/tmp/tunnel-$port.log"
+            nohup /tmp/cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
+            for i in $(seq 1 30); do
+              url="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$log" | head -1 || true)"
+              [ -n "$url" ] && break
+              sleep 2
+            done
+            echo "- **$label**: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- CDC login: \`admin\` / \`Admin@123\`" >> "$GITHUB_STEP_SUMMARY"
+          minutes="$PREVIEW_MINUTES"; [ "$minutes" -gt 300 ] && minutes=300
+          sleep "$((minutes * 60))"
