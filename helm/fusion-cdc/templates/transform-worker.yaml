@@ -1,0 +1,77 @@
+{{- if .Values.transformWorker.enabled }}
+{{- $w := .Values.transformWorker }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # The control plane scales this Deployment (TRANSFORM_WORKER_DEPLOYMENT_NAME).
+  name: {{ include "fusion-cdc.fullname" . }}-transform-worker
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transform-worker
+spec:
+  {{- if .Release.IsInstall }}
+  replicas: {{ $w.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: transform-worker
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: transform-worker
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ .Release.Name }}-cdc-worker-sa
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 2001 | nindent 8 }}
+      containers:
+        - name: transform-worker
+          image: {{ include "fusion-cdc.transformWorkerImage" . }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          env:
+            - name: WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" . | quote }}
+            # Reads both formats, so this worker can be deployed before the capture worker sends 2.
+            - name: CDC_EVENT_FORMAT
+              value: "2"
+            - name: DUCKDB_THREADS
+              value: {{ $w.duckdbThreads | quote }}
+            - name: DUCKDB_MEMORY_LIMIT
+              value: {{ $w.duckdbMemoryLimit | quote }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $ "lake" false) | nindent 12 }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "REDIS_URL" "WORKER_TOKEN=WORKER_SHARED_SECRET" "PERSON_HASH_KEY")) | nindent 12 }}
+            {{- with $w.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: duckdb
+              mountPath: /tmp/duckdb
+            {{- include "fusion-cdc.redisTLSMount" . | nindent 12 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: duckdb
+          emptyDir:
+            sizeLimit: 10Gi
+        {{- include "fusion-cdc.redisTLSVolume" . | nindent 8 }}
+{{- end }}

@@ -1,0 +1,119 @@
+{{- if .Values.redis.enabled }}
+{{- $tls := .Values.redis.tls }}
+{{- if and $tls.secretName (not $tls.serverSecretName) }}
+{{- fail "redis.tls.serverSecretName is required: the Redis of this chart needs server.crt and server.key" }}
+{{- end }}
+{{- $flags := ternary " --tls --cacert /etc/redis-tls/ca.crt --cert /etc/redis-tls/tls.crt --key /etc/redis-tls/tls.key" "" (ne $tls.secretName "") }}
+{{- $ping := printf "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli%s ping | grep -q PONG" $flags }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-redis-master
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  serviceName: {{ .Release.Name }}-redis-master
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 999 | nindent 8 }}
+      containers:
+        - name: redis
+          image: {{ include "fusion-cdc.image" (dict "root" $ "image" .Values.redis.image) }}
+          imagePullPolicy: {{ .Values.redis.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - >-
+              exec redis-server --requirepass "$REDIS_PASSWORD" --dir /data
+              --appendonly yes --appendfsync everysec
+              --maxmemory {{ .Values.redis.maxmemory }} --maxmemory-policy noeviction
+              {{- if .Values.redis.tls.secretName }}
+              --port 0 --tls-port 6379 --tls-ca-cert-file /etc/redis-tls/ca.crt
+              --tls-cert-file /etc/redis-tls/server.crt --tls-key-file /etc/redis-tls/server.key
+              {{- end }}
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-redis
+                  key: password
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", {{ $ping | quote }}]
+            periodSeconds: 5
+          startupProbe:      # loading a large log from disk takes a while
+            exec:
+              command: ["sh", "-c", {{ $ping | quote }}]
+            periodSeconds: 5
+            failureThreshold: 120
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.redis.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            {{- include "fusion-cdc.redisTLSMount" . | nindent 12 }}
+      {{- if $tls.secretName }}
+      volumes:
+        # The CA and the client certificate (for the probes) and the server's own key.
+        - name: redis-tls
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ $tls.secretName | quote }}
+              - secret:
+                  name: {{ $tls.serverSecretName | quote }}
+                  items: [{key: server.crt, path: server.crt}, {key: server.key, path: server.key}]
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.redis.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.redis.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-redis-master
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+{{- end }}

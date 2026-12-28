@@ -1,0 +1,143 @@
+# QueryFlux with Trino and DuckDB behind it. Only QueryFlux is reachable from outside, and
+# only on this machine: put a TLS proxy in front. Every secret comes from the environment.
+name: dcraft-queryflux
+
+x-lake: &lake
+  ICEBERG_REST_URI: ${ICEBERG_REST_URI:?}
+  ICEBERG_WAREHOUSE: ${ICEBERG_WAREHOUSE:?}
+  S3_ENDPOINT: ${S3_ENDPOINT:?}
+  S3_REGION: ${S3_REGION:?}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:?use a key that can only read}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+
+services:
+  queryflux: &queryflux
+    image: ghcr.io/lakeops-org/queryflux:v0.4.0-slim@sha256:2c299d0ec0e47e2137cc1fe25136b4e58121be95402541f2be42140acfef52a2
+    # The finished configuration holds secrets, so it exists only in memory.
+    entrypoint: ["sh", "-c", "python3 /gateway/render.py /gateway/config.yaml /run/queryflux/config.yaml && export PYTHONPATH=/gateway/python:$$(/opt/venv/bin/python3 -c 'import site; print(site.getsitepackages()[0])') && exec /app/queryflux --config /run/queryflux/config.yaml"]
+    command: []
+    environment: &queryflux-settings
+      CLIENT_DIALECT: trino
+      SHORTCUTS_URL: ${SHORTCUTS_URL:-} # http://shortcuts:8080 with --profile shortcuts
+      GATEWAY_URL: ${GATEWAY_URL:?the address clients use}
+      OIDC_ISSUER: ${OIDC_ISSUER:?}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?}
+      POLICYD_URL: ${POLICYD_URL:-http://policyd:8181}
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+      QUERYFLUX_ADMIN_USER: ${QUERYFLUX_ADMIN_USER:?}
+      QUERYFLUX_ADMIN_PASSWORD: ${QUERYFLUX_ADMIN_PASSWORD:?}
+      DUCKDB_PASSWORD: ${DUCKDB_PASSWORD:?}
+      ICEBERG_REST_URI: ${ICEBERG_REST_URI:?}
+      ICEBERG_WAREHOUSE: ${ICEBERG_WAREHOUSE:?}
+      # Engines in other regions, see README. Their logins: SQL_REGION_<NAME>_USER and _PASSWORD in regions.env.
+      SQL_REGIONS: ${SQL_REGIONS:-}
+    env_file: [{path: regions.env, required: false}]
+    volumes:
+      - ./config.yaml:/gateway/config.yaml:ro
+      - ./render.py:/gateway/render.py:ro
+      - ./guards:/gateway/guards:ro
+      - ./python:/gateway/python:ro
+    tmpfs: ["/run/queryflux:uid=1000,gid=1000,mode=0700"]
+    ports: ["127.0.0.1:${QUERYFLUX_PORT:-8080}:8080"]
+    networks: [default, engines]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      trino: {condition: service_healthy}
+      duckdb: {condition: service_started}
+    restart: unless-stopped
+
+  # The same gateway for clients that speak Snowflake's protocol. Starts only with --profile snowflake.
+  queryflux-snowflake:
+    <<: *queryflux
+    profiles: [snowflake]
+    entrypoint: ["sh", "-c", "python3 /gateway/render.py /gateway/config.yaml /run/queryflux/config.yaml /gateway/snowflake.yaml && export PYTHONPATH=/gateway/python:$$(/opt/venv/bin/python3 -c 'import site; print(site.getsitepackages()[0])') && exec /app/queryflux --config /run/queryflux/config.yaml"]
+    environment:
+      <<: *queryflux-settings
+      CLIENT_DIALECT: snowflake
+      # Not ":?": compose checks that even when the profile is off. Without it the container does not start.
+      SNOWFLAKE_USERS: ${SNOWFLAKE_USERS:-}
+    volumes:
+      - ./config.yaml:/gateway/config.yaml:ro
+      - ./snowflake.yaml:/gateway/snowflake.yaml:ro
+      - ./render.py:/gateway/render.py:ro
+      - ./guards:/gateway/guards:ro
+      - ./python:/gateway/python:ro
+    ports: ["127.0.0.1:${SNOWFLAKE_PORT:-8443}:8443"]
+
+  trino:
+    image: trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534
+    environment: *lake
+    volumes:
+      - ./trino/config.properties:/etc/trino/config.properties:ro
+      # The whole folder, so that the sample catalogs of the image are gone.
+      - ./trino/catalog:/etc/trino/catalog:ro
+    networks: [engines]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+
+  duckdb:
+    image: duckdb/duckdb:1.5.6@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb
+    command: ["/duckdb", "-init", "/config/init.sql"]
+    environment: # no secret in here: a query could read it
+      S3_ENDPOINT: ${S3_ENDPOINT:?}
+      S3_REGION: ${S3_REGION:?}
+      DUCKDB_HTTPSERVER_FOREGROUND: "1"
+    secrets: [s3_access_key, s3_secret_key, duckdb_password]
+    volumes:
+      - ./duckdb/init.sql:/config/init.sql:ro
+      - duckdb-extensions:/root/.duckdb
+    configs: [{source: attach, target: /config/attach.sql}]
+    networks: [engines]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+
+  # Between QueryFlux and Trino: answers from earlier results or from DuckDB. Only with --profile shortcuts.
+  shortcuts:
+    image: ${PLATFORM_IMAGE:-dcraft-platform}
+    profiles: [shortcuts]
+    command: ["/usr/local/bin/shortcuts"]
+    environment:
+      TRINO_URL: http://trino:8080
+      DUCKDB_URL: http://duckdb:4321
+      DUCKDB_PASSWORD: ${DUCKDB_PASSWORD:?}
+      TRANSLATOR_URL: http://shortcuts-translator:8090
+      POLICYD_URL: ${POLICYD_URL:-http://policyd:8181}
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+      ICEBERG_REST_URI: ${ICEBERG_REST_URI:?}
+      ICEBERG_WAREHOUSE: ${ICEBERG_WAREHOUSE:?}
+      REUSE_MEMORY_MB: ${REUSE_MEMORY_MB:-128}
+    networks: [default, engines]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    read_only: true
+    restart: unless-stopped
+
+  # Says whether a query means the same on DuckDB, with the SQL parser of QueryFlux.
+  shortcuts-translator:
+    image: ghcr.io/lakeops-org/queryflux:v0.4.0-slim@sha256:2c299d0ec0e47e2137cc1fe25136b4e58121be95402541f2be42140acfef52a2
+    profiles: [shortcuts]
+    entrypoint: ["/opt/venv/bin/python3", "/gateway/same_on_duckdb.py"]
+    command: []
+    volumes: ["./same_on_duckdb.py:/gateway/same_on_duckdb.py:ro"]
+    networks: [engines]
+    read_only: true
+    restart: unless-stopped
+
+# The engines ask nobody for a login, so only QueryFlux can reach them.
+networks:
+  engines:
+
+secrets:
+  s3_access_key: {environment: S3_ACCESS_KEY}
+  s3_secret_key: {environment: S3_SECRET_KEY}
+  duckdb_password: {environment: DUCKDB_PASSWORD}
+
+configs:
+  attach: # ATTACH takes only fixed text. Neither value is a secret.
+    content: |
+      -- Without "none" the catalog's own storage keys would be used instead of the key that can only read.
+      ATTACH '${ICEBERG_WAREHOUSE}' AS iceberg
+        (TYPE iceberg, ENDPOINT '${ICEBERG_REST_URI}', AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', READ_ONLY);
+
+volumes:
+  duckdb-extensions:

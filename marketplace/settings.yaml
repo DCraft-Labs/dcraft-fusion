@@ -1,0 +1,10 @@
+# What a customer fills in when they install from a marketplace. The names are the chart's own settings.
+# Never a password: those are in a Kubernetes secret that secret.sh makes. AWS allows 15 of them.
+- {name: controlPlane.secrets.secretName, title: Name of the secret, help: "The secret that secret.sh made in the same namespace", default: dcraft-secrets}
+- {name: controlPlane.admin.email, title: Email of the first administrator, help: "Signs in with the ADMIN_PASSWORD of the secret", default: "", example: admin@example.com}
+- {name: nessie.catalog.warehouse, title: Name of the lake, help: "For example lake. Empty: no lake of its own", default: ""}
+- {name: nessie.catalog.location, title: Folder of the lake, help: "For example s3://bucket/folder/", default: ""}
+- {name: nessie.catalog.s3Endpoint, title: Address of the storage, help: "Only for storage other than Amazon S3", default: ""}
+- {name: nessie.catalog.s3Region, title: Region of the storage, help: "For example eu-west-1", default: us-east-1}
+- {name: nessie.catalog.s3SecretName, title: Secret with the storage key for the catalog, help: "Keys S3_ACCESS_KEY and S3_SECRET_KEY", default: ""}
+- {name: lakeSink.s3SecretName, title: Secret with the storage key for the writer, help: "Keys S3_ENDPOINT, S3_REGION, S3_ACCESS_KEY and S3_SECRET_KEY. Can be the same secret", default: ""}

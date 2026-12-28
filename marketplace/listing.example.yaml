@@ -1,0 +1,13 @@
+# Copy to listing.yaml and fill in what the seller portals show. Nothing here is secret: never add a password.
+aws:
+  registry: 111122223333.dkr.ecr.us-east-1.amazonaws.com/dcraft   # Delivery tab, without the last part
+azure:
+  registry: dcraftmarketplace.azurecr.io      # your container registry, in the tenant of Partner Center
+  publisher: dcraft
+google:
+  registry: us-docker.pkg.dev/dcraft-public/dcraft/dcraft-fusion   # the address of the listing's main image
+  service_name: dcraft-fusion.endpoints.dcraft-public.cloud.goog   # Producer Portal
+  solution_label: isol_plb32_0000000000000_replaceme               # Producer Portal, consumption tracking
+  partner_id: dcraft
+  product_id: dcraft-fusion
+  partner_name: DCraft Fusion

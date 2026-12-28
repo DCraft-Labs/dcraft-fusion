@@ -1,0 +1,115 @@
+{{- if .Values.connect.enabled }}
+{{- $image := include "fusion-cdc.image" (dict "root" $ "image" .Values.platform.image) }}
+{{- range $role := list "read" "write" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fusion-cdc.fullname" $ }}-connect-{{ $role }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: connect-{{ $role }}
+spec:
+  # One of each. A second one would read a source twice or change the order of its changes.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: connect-{{ $role }}
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: connect-{{ $role }}
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 65532 | nindent 8 }}
+      containers:
+        - name: connect
+          image: {{ $image }}
+          imagePullPolicy: {{ $.Values.platform.image.pullPolicy }}
+          command: ["/usr/local/bin/connect"]
+          env:
+            - name: CONNECT_ROLE
+              value: {{ $role }}
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" $ | quote }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $ "storage" true) | nindent 12 }}
+            - name: CONNECT_BATCH_ROWS
+              value: {{ $.Values.connect.batchRows | quote }}
+            - name: CONNECT_BATCH_WAIT_MS
+              value: {{ $.Values.connect.batchWaitMs | quote }}
+            - name: CONNECT_ALLOWED_INTERNAL_HOSTS
+              value: {{ join "," $.Values.connect.allowedInternalHosts | quote }}
+            - name: GOMEMLIMIT
+              value: {{ $.Values.connect.goMemLimit | quote }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "REDIS_URL" "WORKER_SHARED_SECRET" "PERSON_HASH_KEY")) | nindent 12 }}
+            {{- with $.Values.connect.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8183
+            - name: hooks
+              containerPort: 8184
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "fusion-cdc.redisTLSMount" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.connect.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ $.Values.connect.scratch }}
+        {{- include "fusion-cdc.redisTLSVolume" $ | nindent 8 }}
+{{- end }}
+---
+# The control plane asks here to try settings and to list tables.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-connect
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: connect-read
+  ports:
+    - name: http
+      port: 8183
+      targetPort: http
+---
+# Webhook sources listen here at /hooks/<address>. Only this port may be reached from outside, through HTTPS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-hooks
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: connect-read
+  ports:
+    - name: hooks
+      port: 80
+      targetPort: hooks
+{{- end }}

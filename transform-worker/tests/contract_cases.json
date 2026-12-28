@@ -1,0 +1,43 @@
+{
+  "rules": [
+    {"id": "required:id", "column": "id", "check": "required", "action": "warn"},
+    {"id": "allowed:status", "column": "status", "check": "allowed", "action": "warn", "values": ["new", "paid", "it's \"q\"", "é", "a\\"], "number": false},
+    {"id": "required:amount", "column": "amount", "check": "required", "action": "warn"},
+    {"id": "allowed:amount", "column": "amount", "check": "allowed", "action": "warn", "values": ["1", "2.5", "100"], "number": true},
+    {"id": "allowed:open", "column": "open", "check": "allowed", "action": "warn", "values": ["true"], "number": false},
+    {"id": "forbidden:age", "column": "age", "check": "forbidden", "action": "warn", "values": ["-1", "999"], "number": true},
+    {"id": "forbidden:born", "column": "born", "check": "forbidden", "action": "warn", "values": ["1970-01-01"], "number": false},
+    {"id": "forbidden:note", "column": "note", "check": "forbidden", "action": "warn", "values": ["", "N/A"], "number": false},
+    {"id": "allowed:note", "column": "note", "check": "allowed", "action": "warn", "values": ["ok", "", "late"], "number": false}
+  ],
+  "cases": [
+    {"row": "{\"id\":1,\"status\":\"new\",\"amount\":\"1.00\",\"open\":true}", "broken": []},
+    {"row": "{\"id\":1,\"status\":\"old\",\"amount\":1}", "broken": ["allowed:status"]},
+    {"row": "{\"id\":null,\"status\":null,\"amount\":null}", "broken": ["required:amount", "required:id"]},
+    {"row": "{}", "broken": ["required:amount", "required:id"]},
+    {"row": "{\"doc\":{\"id\":5,\"x\":[1,{\"status\":\"no\"}]},\"amount\":2.50,\"id\":\"x\"}", "broken": []},
+    {"row": " { \"amount\" : 1e2 , \"id\" : 0 , \"status\" : \"paid\" } ", "broken": []},
+    {"row": "{\"id\":1,\"amount\":2.51}", "broken": ["allowed:amount"]},
+    {"row": "{\"id\":1,\"amount\":\"abc\"}", "broken": ["allowed:amount"]},
+    {"row": "{\"id\":1,\"amount\":1,\"status\":\"it's \\\"q\\\"\"}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"status\":\"\\u00e9\"}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"status\":\"é\"}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"status\":\"a\\\\\",\"open\":false}", "broken": ["allowed:open"]},
+    {"row": "{\"st\\u0061tus\":\"bad\",\"id\":1,\"amount\":1}", "broken": ["allowed:status"]},
+    {"row": "{\"id\":\"\",\"amount\":1,\"status\":\"\"}", "broken": ["allowed:status"]},
+    {"row": "{\"ID\":1,\"amount\":1}", "broken": ["required:id"]},
+    {"row": "{\"id\":[1,2],\"amount\":1,\"status\":[\"new\"]}", "broken": ["allowed:status"]},
+    {"row": "{\"id\":1,\"amount\":1,\"age\":30,\"born\":\"1970-01-02\",\"note\":\"ok\"}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"age\":-1}", "broken": ["forbidden:age"]},
+    {"row": "{\"id\":1,\"amount\":1,\"age\":\"999.0\"}", "broken": ["forbidden:age"]},
+    {"row": "{\"id\":1,\"amount\":1,\"age\":9990}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"born\":\"1970-01-01\"}", "broken": ["forbidden:born"]},
+    {"row": "{\"id\":1,\"amount\":1,\"born\":\"1970-01-01T00:00:00Z\"}", "broken": ["forbidden:born"]},
+    {"row": "{\"id\":1,\"amount\":1,\"born\":\"1970-01-01 00:00:00.000000+00:00\"}", "broken": ["forbidden:born"]},
+    {"row": "{\"id\":1,\"amount\":1,\"born\":\"1970-01-01T00:00:00.000001Z\"}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"born\":\"1970-01-01T05:30:00Z\"}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"born\":null,\"note\":null}", "broken": []},
+    {"row": "{\"id\":1,\"amount\":1,\"note\":\"\"}", "broken": ["forbidden:note"]},
+    {"row": "{\"id\":1,\"amount\":1,\"note\":\"N/A\"}", "broken": ["allowed:note", "forbidden:note"]}
+  ]
+}

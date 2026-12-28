@@ -1,0 +1,93 @@
+# agentgateway 1.8.1 in front of language models. Runs apart from config.yaml, so that the keys of
+# the model providers are not in the container that agents reach tools through.
+# Values that start with a dollar sign come from the environment.
+config:
+  adminAddr: "127.0.0.1:15000" # the admin page can show and change this file, so keep it local
+
+# After each call its number of tokens goes to policyd, without the prompt or the answer. Calls go on
+# when this fails; what they used is then missing from the cost.
+frontendPolicies:
+  accessLog:
+    otlp:
+      host: policyd:8181
+      protocol: http
+      path: /v1/models/usage
+      policies:
+        backendAuth:
+          key:
+            value: "$POLICYD_TOKEN"
+      filter: 'extauthz.checked != ""'
+      fields:
+        add:
+          usage.checked: extauthz.checked
+          usage.input: llm.inputTokens
+          usage.cached: llm.cachedInputTokens
+          usage.output: llm.outputTokens
+
+gateways:
+  default:
+    port: 3000
+
+llm:
+  gateways: default
+  # One entry per model. In the console the model is the tool "model/<name>" and the engine
+  # "model:<name>": type its region there, or rules on data regions refuse personal data for it.
+  # Do not set "passthrough": answers would then not be checked.
+  models:
+  - name: "$MODEL_NAME"
+    provider: openAI # also right for every server that speaks the OpenAI format
+    params:
+      baseUrl: "$MODEL_URL"
+      apiKey: "$MODEL_API_KEY"
+
+  policies:
+    jwtAuth:
+      mode: strict # the default would let calls without a token in
+      issuer: "$OIDC_ISSUER"
+      audiences: ["$OIDC_AUDIENCE"]
+      jwks:
+        url: "$OIDC_JWKS_URL"
+      jwtValidationOptions:
+        requiredClaims: [exp, iss, aud, sub]
+
+    # policyd reads the whole request, refuses it or gives it back without personal data.
+    extAuthz:
+      host: policyd:8181
+      failureMode: deny # policyd away means that nothing goes to a model
+      policies:
+        backendAuth:
+          key:
+            value: "$POLICYD_TOKEN"
+      protocol:
+        http:
+          path: '"/v1/models/request"'
+          addRequestHeaders:
+            ":method": '"POST"'
+            content-type: '"application/json"'
+          # Who is calling. jwt holds only claims of a token the gateway has verified.
+          body: 'toJson({"who": jwt, "method": request.method, "path": request.path, "body": string(request.body)})'
+          metadata:
+            body: json(response.body).body
+            checked: json(response.body).checked
+
+    # Without an answer of policyd this fails, and the request with it.
+    transformations:
+      request:
+        body: extauthz.body
+
+    guardrails:
+      # Answers that are sent in pieces are checked in windows. The gateway cannot replace text in
+      # them, so it stops the answer where personal data would show.
+      streaming: Enabled
+      response:
+      - webhook:
+          target:
+            host: policyd:8181
+            policies:
+              backendAuth:
+                key:
+                  value: "$POLICYD_TOKEN"
+          failureMode: failClosed
+          headers:
+            ":path": '"/v1/models/response"'
+            x-checked-request: extauthz.checked

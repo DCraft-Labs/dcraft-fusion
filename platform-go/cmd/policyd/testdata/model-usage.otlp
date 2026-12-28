@@ -1,0 +1,143 @@
+
+Å
+⁄
+
+service.name
+agentgateway
+ 
+telemetry.sdk.language
+rust
+!
+telemetry.sdk.version
+0.33.1
+0
+	host.name#
+!default.default.svc.cluster.local
+%
+telemetry.sdk.name
+opentelemetry
+
+service.version
+1.8.1°
+
+agentgateway.accessÚ	Ä?Œ∏…Ù	INFO*
+POST /v1/chat/completions 2002
+gateway
+default/default2
+listener	
+default2
+route
+internal/llm:request2(
+endpoint
+host.docker.internal:581822
+client.address
+
+172.17.0.12
+http.request.method
+POST2
+server.address
+	127.0.0.12"
+url.path
+/v1/chat/completions2!
+network.protocol.version
+1.12 
+http.response.status_code»2
+jwt.sub
+ana2
+protocol
+llm2
+gen_ai.operation.name
+chat2 
+gen_ai.provider.name
+openai2
+gen_ai.request.model
+gpt-x2!
+gen_ai.response.model
+m-20262
+gen_ai.response.id
+c12,
+gen_ai.response.finish_reasons
+*
+
+stop2 
+agw.ai.original_model
+gpt-x2 
+gen_ai.usage.input_tokensË2+
+$gen_ai.usage.cache_read.input_tokensê2 
+gen_ai.usage.output_tokens22U
+agw.ai.guardrails@
+>[{"phase": "response", "guard": "webhook", "action": "allow"}]2
+duration
+155ms2
+agentgateway.user
+ana2
+
+url.scheme
+http2
+server.portº«2c
+usage.checkedR
+PeyJ3aG8iOiB7InN1YiI6ICJhbmEifSwgIm1vZGVsIjogImdwdC14IiwgInBpZWNlcyI6IGZhbHNlfQ==2
+usage.inputË2
+usage.cachedê2
+usage.output22
+usage.id
+c1Y”TŒ∏…Ùí		ΩA◊-∏…Ù	INFO*
+POST /v1/chat/completions 2002
+gateway
+default/default2
+listener	
+default2
+route
+internal/llm:request2(
+endpoint
+host.docker.internal:581822
+client.address
+
+172.17.0.12
+http.request.method
+POST2
+server.address
+	127.0.0.12"
+url.path
+/v1/chat/completions2!
+network.protocol.version
+1.12 
+http.response.status_code»2
+jwt.sub
+ana2
+protocol
+llm2
+gen_ai.operation.name
+chat2 
+gen_ai.provider.name
+openai2
+gen_ai.request.model
+gpt-x2
+gen_ai.response.model
+m2
+gen_ai.response.id
+c22 
+agw.ai.original_model
+gpt-x2 
+gen_ai.usage.input_tokensË2+
+$gen_ai.usage.cache_read.input_tokensê2 
+gen_ai.usage.output_tokens22'
+agw.ai.time_to_first_token	!}¨èp"Fñ?2)
+agw.ai.time_per_output_token	!C5bºüÄ!?2U
+agw.ai.guardrails@
+>[{"phase": "response", "guard": "webhook", "action": "allow"}]2
+duration
+28ms2
+agentgateway.user
+ana2
+
+url.scheme
+http2
+server.portº«2c
+usage.checkedR
+PeyJ3aG8iOiB7InN1YiI6ICJhbmEifSwgIm1vZGVsIjogImdwdC14IiwgInBpZWNlcyI6IGZhbHNlfQ==2
+usage.inputË2
+usage.cachedê2
+usage.output22
+usage.id
+c2YWD◊-∏…Ù

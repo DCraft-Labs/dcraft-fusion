@@ -1,0 +1,456 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+/* Tailwind color tokens map onto the semantic variables in styles/tokens.css.
+ * `inline` substitutes the variable into each utility so values track the
+ * active theme class on <html>. Opacity modifiers (bg-primary/10) resolve via
+ * color-mix. Existing names are kept; new names are additive. */
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--surface-2);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--surface-2);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-fg);
+  --color-secondary: var(--surface-3);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--surface-3);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--surface-3);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: var(--accent-fg);
+  --color-border: var(--border);
+  --color-input: var(--border-strong);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-flow: var(--flow);
+
+  --color-info: var(--info);
+  --color-faint: var(--text-faint);
+  --color-accent-text: var(--accent-text);
+  --color-accent-solid: var(--accent-solid);
+  --color-sidebar: var(--sidebar);
+  --color-field: var(--field);
+  --color-surface-0: var(--surface-0);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-surface-4: var(--surface-4);
+  --color-border-strong: var(--border-strong);
+  --color-border-subtle: var(--border-subtle);
+  --color-flow-1: var(--flow-1);
+  --color-flow-2: var(--flow-2);
+  --color-flow-3: var(--flow-3);
+  --color-op-insert: var(--op-insert);
+  --color-op-update: var(--op-update);
+  --color-op-delete: var(--op-delete);
+  --color-status-healthy: var(--status-healthy);
+  --color-status-lagging: var(--status-lagging);
+  --color-status-degraded: var(--status-degraded);
+  --color-status-failed: var(--status-failed);
+  --color-status-paused: var(--status-paused);
+  --color-status-initial: var(--status-initial);
+
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: var(--r-control);
+  --radius-lg: var(--r-panel);
+  --radius-xl: var(--r-dialog);
+
+  --font-sans: "Mona Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Fixed product scale: 12 / 13 / 14 / 16 / 18 / 22 / 28 */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-ui: 0.8125rem;
+  --text-ui--line-height: 1.25rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.125rem;
+
+  --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  /* Browsers give fieldsets a min-content minimum width, which pushes past narrow screens. */
+  fieldset {
+    min-width: 0;
+  }
+
+  /* Dark theme: error messages carry a warning icon, so they never rely on colour alone. */
+  .theme-dark p.text-destructive::before {
+    content: "";
+    display: inline-block;
+    width: 0.875rem;
+    height: 0.875rem;
+    margin-right: 0.25rem;
+    vertical-align: -0.15em;
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 8v4M12 16h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    font-optical-sizing: auto;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+    font-variant-ligatures: none;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft-strong);
+  }
+
+  /* Visible focus ring for anything keyboard-focused that doesn't paint its own. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  ::placeholder {
+    color: var(--text-muted);
+    opacity: 0.85;
+  }
+
+  * {
+    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-width: thin;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--text-faint);
+  }
+}
+
+/* ---------- utilities ---------- */
+
+/* Tabular, lining numerals for every metric, count, duration and offset. */
+@utility num {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Quiet field / column label: semi-condensed, medium, muted. Not uppercase. */
+@utility type-label {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  font-stretch: 87.5%;
+  letter-spacing: 0.005em;
+  color: var(--text-muted);
+}
+
+/* Big page numerals only (expanded width). Never on labels or buttons. */
+@utility type-display {
+  font-stretch: 112.5%;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Expands the hit area to 44x44 on touch without changing layout.
+ * The host must be positioned (Button is `relative`). */
+@utility hit-area {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
+@utility pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
+}
+
+@utility focus-ring {
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/* ---------- motion primitives (Radix data-state driven) ---------- */
+
+@keyframes fusion-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+@keyframes fx-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fx-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes fx-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+@keyframes fx-pop-out {
+  to {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.98);
+  }
+}
+/* Centered dialogs position with the `translate` property; these keyframes
+ * only add a relative `transform` on top of it. */
+@keyframes fx-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+@keyframes fx-dialog-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+@keyframes fx-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes fx-sheet-down {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes fx-sheet-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+@keyframes fx-sheet-out-left {
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes fx-sheet-in-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes fx-sheet-out-right {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes fx-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+}
+@keyframes fx-flash {
+  0% {
+    background-color: var(--accent-soft-strong);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@keyframes fx-flow-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+@keyframes fx-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  80%,
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+@keyframes fx-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+@keyframes fx-route-progress {
+  0% {
+    transform: scaleX(0);
+    opacity: 1;
+  }
+  60% {
+    transform: scaleX(0.8);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+@layer components {
+  .fx-overlay[data-state="open"] {
+    animation: fx-fade-in var(--dur-normal) var(--ease-out);
+  }
+  .fx-overlay[data-state="closed"] {
+    animation: fx-fade-out var(--dur-fast) var(--ease-out);
+  }
+  .fx-pop[data-state="open"],
+  .fx-pop[data-state="delayed-open"],
+  .fx-pop[data-state="instant-open"] {
+    animation: fx-pop-in var(--dur-fast) var(--ease-out);
+  }
+  .fx-pop[data-state="closed"] {
+    animation: fx-pop-out 120ms var(--ease-out);
+  }
+  .fx-sheet-bottom[data-state="open"] {
+    animation: fx-sheet-up var(--dur-slow) var(--ease-out-expo);
+  }
+  .fx-sheet-bottom[data-state="closed"] {
+    animation: fx-sheet-down var(--dur-normal) var(--ease-out);
+  }
+  .fx-sheet-left[data-state="open"] {
+    animation: fx-sheet-in-left var(--dur-slow) var(--ease-out-expo);
+  }
+  .fx-sheet-left[data-state="closed"] {
+    animation: fx-sheet-out-left var(--dur-normal) var(--ease-out);
+  }
+  .fx-sheet-right[data-state="open"] {
+    animation: fx-sheet-in-right var(--dur-slow) var(--ease-out-expo);
+  }
+  .fx-sheet-right[data-state="closed"] {
+    animation: fx-sheet-out-right var(--dur-normal) var(--ease-out);
+  }
+  /* Dialog: bottom sheet under 640px, centered panel above. */
+  .fx-dialog[data-state="open"] {
+    animation: fx-sheet-up var(--dur-slow) var(--ease-out-expo);
+  }
+  .fx-dialog[data-state="closed"] {
+    animation: fx-sheet-down var(--dur-normal) var(--ease-out);
+  }
+  @media (min-width: 640px) {
+    .fx-dialog[data-state="open"] {
+      animation: fx-dialog-in var(--dur-normal) var(--ease-out);
+    }
+    .fx-dialog[data-state="closed"] {
+      animation: fx-dialog-out var(--dur-fast) var(--ease-out);
+    }
+  }
+  .fx-flash {
+    animation: fx-flash 900ms var(--ease-out);
+  }
+  .skeleton-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--surface-3) 0%,
+      var(--surface-3) 35%,
+      color-mix(in oklab, var(--surface-3), var(--text) 6%) 50%,
+      var(--surface-3) 65%,
+      var(--surface-3) 100%
+    );
+    background-size: 200% 100%;
+    animation: fusion-shimmer 1.6s linear infinite;
+  }
+}
+
+/* iOS zooms inputs under 16px; keep form text at 16px on small screens. */
+@media (max-width: 767.98px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea,
+  [data-slot="select-trigger"] {
+    font-size: 16px;
+  }
+}
+
+/* Honour the user's reduced-motion preference everywhere. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .motion-ping {
+    display: none !important;
+  }
+}

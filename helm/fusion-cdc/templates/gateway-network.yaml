@@ -1,0 +1,97 @@
+{{- if .Values.gateways.sql.enabled }}
+{{- $name := include "fusion-cdc.fullname" . }}
+{{- if .Values.networkPolicy.enabled }}
+{{- /* Who may open a connection to whom. Without this, anyone in the cluster can go around the gateways. */}}
+{{- $may := dict
+      "trino" (dict "port" 8080 "from" (list "queryflux" "queryflux-snowflake" "shortcuts" "control-plane" "policyd"))
+      "duckdb" (dict "port" 4321 "from" (list "queryflux" "queryflux-snowflake" "shortcuts")) }}
+{{- if .Values.gateways.sql.shortcuts.enabled }}
+{{- $_ := set $may "shortcuts" (dict "port" 8080 "from" (list "queryflux" "queryflux-snowflake")) }}
+{{- $_ := set $may "shortcuts-translator" (dict "port" 8090 "from" (list "shortcuts")) }}
+{{- end }}
+{{- if .Values.gateways.ai.enabled }}
+{{- $_ := set $may "lake-mcp" (dict "port" 8183 "from" (list "agentgateway")) }}
+{{- end }}
+{{- range $part, $rule := $may }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $part }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        {{- range $rule.from }}
+        # By component and release: the control plane's pods carry another name label.
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $.Release.Name }}
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
+      ports:
+        - port: {{ $rule.port }}
+{{- end }}
+{{- range $part, $port := ternary (dict "queryflux" 8080 "queryflux-snowflake" 8443) (dict "queryflux" 8080) .Values.gateways.sql.snowflake.enabled }}
+---
+# Clients reach only the query port, not the admin port 9000.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $part }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: {{ $port }}
+{{- end }}
+{{- end }}
+{{- $doors := dict
+      "sql" (dict "on" .Values.gateways.sql.enabled "ingress" .Values.gateways.sql.ingress "to" "queryflux" "port" "http" "setting" "gateways.sql")
+      "ai" (dict "on" .Values.gateways.ai.enabled "ingress" .Values.gateways.ai.ingress "to" "agentgateway" "port" "http" "setting" "gateways.ai")
+      "snowflake" (dict "on" .Values.gateways.sql.snowflake.enabled "ingress" .Values.gateways.sql.snowflake.ingress "to" "queryflux-snowflake" "port" "http" "setting" "gateways.sql.snowflake")
+      "sealed-reader" (dict "on" .Values.policyd.sealedReader.enabled "ingress" .Values.policyd.sealedReader.ingress "to" "policyd" "port" "sealed-reader" "setting" "policyd.sealedReader") }}
+{{- range $kind, $g := $doors }}
+{{- if and $g.on $g.ingress.host }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-gateway-{{ $kind }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+  {{- with $g.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $g.ingress.className }}
+  tls:
+    - hosts: [{{ $g.ingress.host | quote }}]
+      secretName: {{ required (printf "%s.ingress.tlsSecret is required: tokens must not travel unencrypted" $g.setting) $g.ingress.tlsSecret }}
+  rules:
+    - host: {{ $g.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}-{{ $g.to }}
+                port:
+                  name: {{ $g.port }}
+{{- end }}
+{{- end }}
+{{- end }}

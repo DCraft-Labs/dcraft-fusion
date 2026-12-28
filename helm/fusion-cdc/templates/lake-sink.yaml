@@ -1,0 +1,89 @@
+{{- if .Values.lakeSink.enabled }}
+{{- $w := .Values.lakeSink }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-lake-sink
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lake-sink
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # two sinks would write the same rows
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: lake-sink
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: lake-sink
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 2000 | nindent 8 }}
+      containers:
+        - name: lake-sink
+          image: {{ include "fusion-cdc.image" (dict "root" $ "image" $w.image) }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          {{- with $w.s3SecretName }}
+          envFrom:
+            - secretRef:
+                name: {{ . | quote }}
+          {{- end }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" . | quote }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $) | nindent 12 }}
+            - name: LAKE_LOCATION
+              value: {{ join "," $w.locations | quote }}
+            - name: STREAM_PREFIX
+              value: "fusion:sink:stream:"
+            - name: ACTIVE_SET
+              value: "fusion:sink:active_connections"
+            - name: SINK_S3_COMPAT
+              value: {{ $w.s3Compat | quote }}
+            - name: SINK_BATCH_EVENTS
+              value: {{ $w.batchEvents | quote }}
+            - name: SINK_PREP_WORKERS
+              value: {{ $w.prepWorkers | quote }}
+            - name: SINK_BUCKETS
+              value: {{ $w.buckets | quote }}
+            - name: SINK_SNAPSHOT
+              value: "1"
+            - name: SINK_DUCKDB_THREADS
+              value: {{ $w.duckdbThreads | quote }}
+            - name: SINK_DUCKDB_MEMORY
+              value: {{ $w.duckdbMemory | quote }}
+            - name: SINK_STEP_TIMEOUT_S
+              value: {{ $w.stepTimeoutS | quote }}
+            - name: SINK_ONE_STEP_MB
+              value: {{ $w.oneStepMb | quote }}
+            - name: GOMEMLIMIT
+              value: {{ $w.goMemLimit | quote }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "REDIS_URL" "WORKER_SHARED_SECRET" "PERSON_HASH_KEY")) | nindent 12 }}
+            {{- with $w.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "fusion-cdc.redisTLSMount" . | nindent 12 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "fusion-cdc.redisTLSVolume" . | nindent 8 }}
+{{- end }}

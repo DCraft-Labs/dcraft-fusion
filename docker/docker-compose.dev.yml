@@ -1,0 +1,429 @@
+# Fusion CDC Engine — Dev Environment
+#
+# Services:
+#   postgres-meta  5432 — control-plane metadata DB (runs migrations via alembic)
+#   postgres-dest  5433 — destination data warehouse
+#   pg-source      5434 — CDC source Postgres (wal_level=logical for Phase 2 connector)
+#   mysql-source   3307 — CDC source MySQL  (binlog ROW for Phase 2 connector)
+#   mongo-source   27018 — CDC source MongoDB (replica set for Phase 2 connector)
+#   redis          6379  — event transport (Phase 2 publisher / Phase 3 consumer)
+#   cdc-worker     8081  — CDC worker (reads change logs, publishes to Redis Streams)
+#
+# Usage:
+#   docker compose -f docker/docker-compose.dev.yml up -d
+#   docker compose -f docker/docker-compose.dev.yml down
+#   docker compose -f docker/docker-compose.dev.yml logs -f <service>
+
+version: "3.9"
+
+# Disk-safety: this stack generates very high log/event volume under load
+# testing (CDC events logged per-batch, InitialLoad per-chunk). Without a
+# cap, unrotated json-file logs have filled the Docker Desktop VM disk and
+# wedged the daemon more than once. 20MB x 5 files = 100MB ceiling per
+# service, applied to every service below.
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  # -------------------------------------------------------------------------
+  # Postgres — control-plane metadata store
+  #
+  # REUSES the already-running lmc-infra-postgres container (port 5432)
+  # instead of a dedicated one here, to avoid a port collision — see
+  # `fusion_cdc_metadata`/`fusion_dw` databases created there directly
+  # (docker exec lmc-infra-postgres psql -U lmc_local -c "CREATE DATABASE ...").
+  # Reached via host.docker.internal, creds: lmc_local / localdev_pg_pw_2026.
+  # -------------------------------------------------------------------------
+
+  # -------------------------------------------------------------------------
+  # Postgres — destination data warehouse (Spark Phase 3 writer target)
+  # -------------------------------------------------------------------------
+  postgres-dest:
+    image: postgres:16-alpine
+    container_name: fusion-postgres-dest
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dw_user
+      POSTGRES_PASSWORD: dw_password
+      POSTGRES_DB: fusion_dw
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pg_dest_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dw_user -d fusion_dw"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # -------------------------------------------------------------------------
+  # Postgres — CDC source  (wal_level=logical, Phase 2 postgres connector)
+  # -------------------------------------------------------------------------
+  pg-source:
+    image: postgres:16-alpine
+    container_name: fusion-pg-source
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cdc_user
+      POSTGRES_PASSWORD: cdc_password
+      POSTGRES_DB: source_db
+    command: >
+      postgres
+        -c wal_level=logical
+        -c max_replication_slots=4
+        -c max_wal_senders=4
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pg_source_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cdc_user -d source_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # -------------------------------------------------------------------------
+  # MySQL — CDC source  (ROW binlog, Phase 2 mysql connector)
+  # -------------------------------------------------------------------------
+  mysql-source:
+    image: mysql:8.0
+    container_name: fusion-mysql
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root_password
+      MYSQL_USER: fusion_user
+      MYSQL_PASSWORD: fusion_password
+      MYSQL_DATABASE: fusion_cdc_metadata
+    command: >
+      --server-id=1
+      --log-bin=mysql-bin
+      --binlog-format=ROW
+      --binlog-row-image=FULL
+      --binlog-expire-logs-seconds=3600
+      --max-binlog-size=100M
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "fusion_user", "-pfusion_password"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # -------------------------------------------------------------------------
+  # MongoDB — CDC source  (replica set, Phase 2 mongodb connector)
+  # No auth in dev: replica sets + auth require a keyFile (unnecessary for local dev).
+  # -------------------------------------------------------------------------
+  mongo-source:
+    image: mongo:7.0
+    container_name: fusion-mongo
+    logging: *default-logging
+    restart: unless-stopped
+    command: >
+      mongod
+        --replSet rs0
+        --bind_ip_all
+    ports:
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # -------------------------------------------------------------------------
+  # Mongo replica-set initialiser  (one-shot container)
+  # -------------------------------------------------------------------------
+  mongo-init:
+    image: mongo:7.0
+    container_name: fusion-mongo-init
+    logging: *default-logging
+    depends_on:
+      mongo-source:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: >
+      mongosh --host mongo-source
+        --eval "rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo-source:27017'}]})"
+
+  # -------------------------------------------------------------------------
+  # Redis — event transport
+  #
+  # REUSES the already-running lmc-infra-redis container (port 6379,
+  # requirepass "localdev_redis_pw_2026") instead of a dedicated one here.
+  # Reached via host.docker.internal; db 2 used (not 0) to keep fusion-cdc
+  # keys separate from whatever else uses this shared instance.
+  # -------------------------------------------------------------------------
+
+  # -------------------------------------------------------------------------
+  # CDC Worker (Rust rewrite) — reads change logs from sources, publishes to
+  # Redis Streams. Replaces the old Python cdc-worker entirely (this
+  # session's full rewrite: ~63.8K events/sec vs ~7.5-8K/sec baseline, with
+  # the trim_acked()/on_tick flush correctness fixes). Connects to Redis via
+  # the direct container-network path (fusion-redis:6379), NOT
+  # host.docker.internal -- that hairpin route was measured this session at
+  # 26-27us/event vs 7-7.7us/event direct, the single biggest throughput
+  # unlock found. Fresh checkpoint volume each rebuild -> BinlogOptions::
+  # from_end() (live tail), by design (see mysql_connector.rs).
+  # -------------------------------------------------------------------------
+  cdc-worker-rust:
+    build:
+      context: ../cdc-worker-rust
+      dockerfile: Dockerfile
+    image: fusion/cdc-worker-rust:local
+    container_name: fusion-cdc-worker-rust
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      CONTROL_PLANE_URL: "http://host.docker.internal:8000"
+      WORKER_TOKEN: "dev-worker-token"
+      WORKER_ID: "worker-dev-1"
+      LOG_LEVEL: "info"
+      TRANSFORM_BRIDGE_FLUSH_SIZE: "2000"
+      REDIS_URL: "redis://:fusion_redis_local@fusion-redis:6379/0"
+      CHECKPOINT_DB_PATH: "/var/lib/cdc/checkpoints.db"
+      FALLBACK_DB_PATH: "/var/lib/cdc/fallback.db"
+      HTTP_PORT: "8081"
+    ports:
+      - "127.0.0.1:8082:8081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - cdc_worker_rust_data:/var/lib/cdc
+
+  # -------------------------------------------------------------------------
+  # Iceberg Committer — drains staged Parquet files into Iceberg tables.
+  # In K8s, control-plane provisions one committer sidecar per connection
+  # dynamically; this compose stack has no such provisioner, so this uses
+  # the same transform-worker image with an autodiscovery entrypoint that
+  # polls the metadata DB for active CDC->Iceberg connections and starts
+  # a committer for each one it finds. No manual --connection-id, no
+  # docker exec -- restart: unless-stopped + self re-discovery means this
+  # survives crashes/rebuilds on its own.
+  # -------------------------------------------------------------------------
+  iceberg-committer:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.transform-worker
+    container_name: fusion-iceberg-committer
+    logging: *default-logging
+    restart: unless-stopped
+    command: ["python", "committer_autodiscover.py"]
+    depends_on:
+      minio:
+        condition: service_healthy
+      nessie:
+        condition: service_started
+    environment:
+      REDIS_URL: "redis://:fusion_redis_local@fusion-redis:6379/0"
+      METADATA_DB_DSN: "host=host.docker.internal port=5435 dbname=fusion_cdc_metadata user=fusion password=fusion_pg_local"
+      ENCRYPTION_KEY: "fusion-local-encrypt-key-32byt"
+      LOG_LEVEL: "INFO"
+      COMMITTER_DISCOVERY_POLL_S: "10"
+      COMMITTER_MAINTENANCE_EVERY_N_CYCLES: "20"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # -------------------------------------------------------------------------
+  # CDC Consumer — performs initial full-table load (MySQL → Postgres dest)
+  # then continuously reads Redis Streams and applies CDC events.
+  # Runs automatically; restarts on failure so new connections are picked up.
+  # -------------------------------------------------------------------------
+  cdc-consumer:
+    build:
+      context: ../cdc-workers
+      dockerfile: Dockerfile
+    container_name: fusion-cdc-consumer
+    logging: *default-logging
+    restart: unless-stopped
+    command: ["python", "cdc_consumer.py"]
+    environment:
+      METADATA_DB_DSN: "host=host.docker.internal port=5435 dbname=fusion_cdc_metadata user=fusion password=fusion_pg_local"
+      REDIS_URL: "redis://:fusion_redis_local@host.docker.internal:6380/0"
+      ENCRYPTION_KEY: "fusion-local-encrypt-key-32byt"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../cdc-workers/cdc_consumer.py:/app/cdc_consumer.py:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f cdc_consumer.py && echo healthy || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # -------------------------------------------------------------------------
+  # MinIO — S3-compatible object storage for Iceberg E2E (local lake)
+  # UI: http://localhost:9001  (minio / minio123)
+  # Bucket `iceberg-warehouse` auto-created by minio-init.
+  # -------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: fusion-minio
+    logging: *default-logging
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: minio123
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: fusion-minio-init
+    logging: *default-logging
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 minio minio123 &&
+      mc mb -p local/iceberg-warehouse &&
+      mc mb -p local/iceberg-data &&
+      mc anonymous set download local/iceberg-warehouse || true
+      "
+
+  # -------------------------------------------------------------------------
+  # Nessie — Iceberg REST catalog (local dev; PyIceberg `nessie` catalog)
+  # Endpoint: http://nessie:19120/api/v2  (config; UI on 19120)
+  # -------------------------------------------------------------------------
+  nessie:
+    image: ghcr.io/projectnessie/nessie:0.92.1
+    container_name: fusion-nessie
+    logging: *default-logging
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:19120:19120"
+    environment:
+      QUARKUS_HTTP_PORT: "19120"
+      NESSIE_VERSION_STORE_TYPE: "ROCKSDB"
+      NESSIE_VERSION_STORE_PERSIST_ROCKS_DATABASE_PATH: "/var/lib/nessie/rocksdb"
+    volumes:
+      - nessie_data:/var/lib/nessie
+
+  # -------------------------------------------------------------------------
+  # Transform Worker — DuckDB + PyIceberg lake writer (default lake path).
+  # Replaces Spark for both Postgres and Iceberg destinations.
+  # KEDA scale-to-zero in K8s; in compose always-on for E2E.
+  # -------------------------------------------------------------------------
+  transform-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.transform-worker
+    container_name: fusion-transform-worker
+    logging: *default-logging
+    restart: unless-stopped
+    depends_on:
+      minio:
+        condition: service_healthy
+      nessie:
+        condition: service_started
+    environment:
+      REDIS_URL: "redis://:fusion_redis_local@host.docker.internal:6380/0"
+      METADATA_DB_DSN: "host=host.docker.internal port=5435 dbname=fusion_cdc_metadata user=fusion password=fusion_pg_local"
+      CONTROL_PLANE_URL: "http://host.docker.internal:8000"
+      WORKER_ID: "transform-worker-dev-1"
+      # The same value as WORKER_SHARED_SECRET of the control plane.
+      WORKER_TOKEN: "dev-worker-token"
+      ENCRYPTION_KEY: "fusion-local-encrypt-key-32byt"
+      DUCKDB_THREADS: "2"
+      DUCKDB_MEMORY_LIMIT: "2GB"
+      # Iceberg / S3 (MinIO) defaults — overridden per-destination via connection_config
+      PYICEBERG_HOME: "/tmp/pyiceberg"
+      AWS_ACCESS_KEY_ID: "minio"
+      AWS_SECRET_ACCESS_KEY: "minio123"
+      AWS_ENDPOINT_URL_S3: "http://minio:9000"
+      AWS_REGION: "us-east-1"
+      # 2026-08-28 perf tuning: now that CDC insert-only batches stage a
+      # bare Parquet file instead of committing per-batch, there's no
+      # longer a large fixed commit cost to amortize with big batches, so
+      # cdc_batch_max_wait_minutes can shrink from the 2min default to
+      # cut end-to-end latency. CDC_CONN_LOCK_TTL_S doubles as the
+      # min_idle_time XAUTOCLAIM uses to decide an entry is abandoned
+      # (cdc_stream_consumer.py) -- it MUST stay >= the batch's own
+      # accumulation window (max_wait) or a still-legitimately-forming
+      # batch's own unacked entries could be reclaimed out from under it.
+      # Keep some safety margin above max_wait for actual processing time.
+      CDC_CONN_LOCK_TTL_S: "45"
+      # 2026-08-28: how many pure-INSERT batches for the SAME connection
+      # may run concurrently (see cdc_stream_consumer.py's module
+      # docstring for why this is safe). Start at 8 -- transform-worker
+      # CPU measured at only 1-41% during single-lane processing, so
+      # there's real headroom before this needs raising further.
+      # 2026-08-28: PURE_INSERT_MAX_LANES was raised to 8 to parallelize
+      # insert-only CDC batches for one connection (see
+      # cdc_stream_consumer.py's module docstring for the intended design:
+      # concurrent lanes are provably safe for pure-INSERT batches since a
+      # binlog INSERT's key can never already exist). Raising
+      # CDC_CONSUMER_CONCURRENCY to 16 to match (avoid lanes queuing
+      # behind an undersized thread pool -- the first bug found) fixed
+      # ONE duplication mechanism (58% dup rate in one range) but a SECOND
+      # one then surfaced: the committer's own log showed 98% of its work
+      # going to "skipping PK-duplicate" / "overlap detected" messages
+      # with progress nearly stalled (~8-150 rows/sec, backlog GROWING),
+      # meaning concurrent lanes are still generating large numbers of
+      # duplicate/overlapping staged files for reasons not yet fully
+      # root-caused. Reverting to 1 lane (the original, verified-safe
+      # single-consumer-per-connection design) until that second
+      # mechanism is understood and fixed -- correctness comes first.
+      # 2026-08-28: re-enabling concurrent lanes now that _poll_and_process_one
+      # renews (XCLAIM ... JUSTID) ownership of entries it's still legitimately
+      # accumulating, closing the race that let another lane reclaim and
+      # reprocess them mid-accumulation. Starting at 4 (not straight back to
+      # 8) to verify the fix holds at smaller scale before ramping further.
+      # 2026-08-28: concurrent lanes (verified correct at both 4 and 8
+      # with the lease-renewal fix -- zero new duplicates in every
+      # measured window) nonetheless measured SLOWER in aggregate
+      # (~580-1100/sec) than plain single-lane processing (2,000-3,500/sec
+      # sustained). The extra XCLAIM renewal call every poll cycle for
+      # every not-yet-ready lane, plus more concurrent contention on the
+      # shared Postgres catalog connection, apparently costs more than
+      # the parallelism gains back in this environment. Reverting to 1 --
+      # simpler AND faster is the right choice here. The real remaining
+      # ceiling is the PRODUCER side (cdc-worker measured at ~2,049
+      # events/sec after the XADD-pipelining fix, with CPU at ~80%, not
+      # yet saturated) -- that's the next lever, not more consumer lanes.
+      CDC_PURE_INSERT_MAX_LANES: "1"
+      CDC_CONSUMER_CONCURRENCY: "4"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - transform_worker_data:/var/lib/transform-worker
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f worker.py && echo healthy || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+
+volumes:
+  pg_dest_data:
+  pg_source_data:
+  mysql_data:
+  mongo_data:
+  minio_data:
+  nessie_data:
+  transform_worker_data:
+  cdc_worker_data:
+  cdc_worker_rust_data:

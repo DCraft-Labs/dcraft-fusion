@@ -1,0 +1,227 @@
+# The whole product on one machine, to try it or to develop. For servers use helm/fusion-cdc.
+# Start it with scripts/start-local.sh, which creates the secrets on the first run.
+name: dcraft
+
+x-service: &service
+  restart: unless-stopped
+  logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+
+# Which addresses that customers type are open; the same for every service. The names below are this installation's own.
+x-addresses: &addresses
+  ALLOWED_INTERNAL_HOSTS: ${ALLOWED_INTERNAL_HOSTS:-}
+  INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-}
+  CATALOG_URI: http://nessie:19120/iceberg/
+  S3_ENDPOINT: http://minio:9000
+
+x-redis: &redis-url redis://:${REDIS_PASSWORD:?}@redis:6379/0
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: dcraft
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+      POSTGRES_DB: dcraft
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "dcraft", "-h", "127.0.0.1"], interval: 3s, retries: 20}
+
+  redis:
+    <<: *service
+    image: redis:7.2-alpine
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --maxmemory 1gb --maxmemory-policy noeviction']
+    environment: {REDIS_PASSWORD: "${REDIS_PASSWORD:?}"}
+    volumes: ["redis:/data"]
+    healthcheck: {test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG'], interval: 3s, retries: 20}
+
+  # Object storage and catalog, so that a lake exists without a cloud account.
+  bucket:   # a folder is a bucket
+    image: redis:7.2-alpine
+    entrypoint: ["sh", "-c", "mkdir -p /data/lake && chown -R 65532:65532 /data"]
+    volumes: ["minio:/data"]
+
+  minio:
+    <<: *service
+    image: cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment: {MINIO_ROOT_USER: dcraft, MINIO_ROOT_PASSWORD: "${S3_PASSWORD:?}"}
+    ports: ["127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"]
+    volumes: ["minio:/data"]
+    depends_on: {bucket: {condition: service_completed_successfully}}
+
+  nessie:
+    <<: *service
+    image: ghcr.io/projectnessie/nessie:0.92.1
+    user: "0"   # a new volume belongs to root
+    environment:
+      NESSIE_VERSION_STORE_TYPE: ROCKSDB
+      NESSIE_VERSION_STORE_PERSIST_ROCKS_DATABASE_PATH: /data/rocksdb
+      NESSIE_CATALOG_DEFAULT_WAREHOUSE: lake
+      NESSIE_CATALOG_WAREHOUSES_LAKE_LOCATION: s3://lake/
+      NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_ENDPOINT: http://minio:9000
+      NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_PATH_STYLE_ACCESS: "true"
+      NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_REGION: us-east-1
+      NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_ACCESS_KEY_NAME: dcraft
+      NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_ACCESS_KEY_SECRET: ${S3_PASSWORD:?}
+    volumes: ["nessie:/data"]
+    depends_on: {minio: {condition: service_started}}
+
+  control-plane:
+    <<: *service
+    build: {context: .., dockerfile: docker/Dockerfile.control-plane}
+    environment:
+      <<: *addresses
+      # Production rules, so that a missing secret stops the start here too.
+      APP_ENV: production
+      DATABASE_URL: postgresql://dcraft:${DB_PASSWORD:?}@postgres:5432/dcraft
+      REDIS_URL: *redis-url
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      PERSON_HASH_KEY: ${PERSON_HASH_KEY:?}
+      POLICYD_URL: http://policyd:8181
+      CONNECT_URL: http://connect:8183
+      LAKEOPS_URL: http://lakeops:8187
+      SEARCH_URL: http://search:8185
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?}
+      CAPTURE_FIRST_LOAD: mongodb,mysql,postgres   # mysql covers MariaDB
+      # Alerts link back to the console. Internal addresses that alerts and callbacks may call.
+      CONSOLE_URL: http://localhost:${CONSOLE_PORT:-8088}
+      ALERT_ALLOWED_INTERNAL_HOSTS: ${ALERT_ALLOWED_INTERNAL_HOSTS:-}
+      LAKE_KEYS: "true"   # the lake writers below have keys for our own lake
+      COMMITTER_AUTO_PROVISION_ENABLED: "false"   # needs Kubernetes
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on: {postgres: {condition: service_healthy}, redis: {condition: service_healthy}}
+    healthcheck: {test: ["CMD", "curl", "-sf", "http://localhost:8000/health"], interval: 5s, start_period: 60s, retries: 12}
+
+  frontend:
+    <<: *service
+    build: {context: .., dockerfile: docker/Dockerfile.frontend, args: {VITE_API_BASE_URL: ""}}
+    ports: ["127.0.0.1:${CONSOLE_PORT:-8088}:8080"]
+    depends_on: {control-plane: {condition: service_healthy}}
+
+  capture-worker:
+    <<: *service
+    build: ../cdc-worker-rust
+    environment:
+      ALLOWED_INTERNAL_HOSTS: ${ALLOWED_INTERNAL_HOSTS:-}  # without our lake, which it never opens for a customer
+      INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-}
+      WORKER_ID: capture-worker
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_TOKEN: ${WORKER_SHARED_SECRET:?}
+      REDIS_URL: *redis-url
+      CDC_EVENT_FORMAT: "2"
+      CDC_E2E_CHECKPOINT: "1"
+      LAKE_STREAM_PREFIX: "fusion:sink:stream:"
+      LAKE_ACTIVE_SET: fusion:sink:active_connections
+      MONGO_CDC_MODE: oplog
+      POSTGRES_CDC: "1"
+      MONGO_SNAPSHOT: "1"
+      MYSQL_SNAPSHOT: "1"
+      POSTGRES_SNAPSHOT: "1"
+    volumes: ["capture:/var/lib/cdc"]
+    depends_on: {control-plane: {condition: service_healthy}}
+
+  lake-sink:
+    <<: *service
+    build: ../cdc-sink-go
+    environment:
+      <<: *addresses
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      PERSON_HASH_KEY: ${PERSON_HASH_KEY:?}
+      REDIS_URL: *redis-url
+      STREAM_PREFIX: "fusion:sink:stream:"
+      ACTIVE_SET: fusion:sink:active_connections
+      SINK_SNAPSHOT: "1"
+      SINK_S3_COMPAT: "1"
+      SINK_MEM_LIMIT_MB: "2048"
+      SINK_DUCKDB_MEMORY: 512MB
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: dcraft
+      S3_SECRET_KEY: ${S3_PASSWORD:?}
+    depends_on: {control-plane: {condition: service_healthy}, nessie: {condition: service_started}}
+
+  transform-worker:
+    <<: *service
+    build: {context: .., dockerfile: docker/Dockerfile.transform-worker}
+    environment:
+      ALLOWED_INTERNAL_HOSTS: ${ALLOWED_INTERNAL_HOSTS:-}  # without our lake, which it never opens for a customer
+      INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-}
+      WORKER_ID: transform-worker
+      CDC_EVENT_FORMAT: "2"
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_TOKEN: ${WORKER_SHARED_SECRET:?}
+      PERSON_HASH_KEY: ${PERSON_HASH_KEY:?}
+      REDIS_URL: *redis-url
+      DUCKDB_MEMORY_LIMIT: 1GB
+      DUCKDB_THREADS: "2"
+    depends_on: {control-plane: {condition: service_healthy}}
+
+  lakeops:
+    <<: *service
+    build: &platform ../platform-go
+    image: dcraft-platform
+    command: ["/usr/local/bin/lakeops"]
+    environment:
+      <<: *addresses
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      PERSON_HASH_KEY: ${PERSON_HASH_KEY:?}
+      # The same as the lake sink, for destinations without their own keys.
+      SINK_S3_COMPAT: "1"
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: dcraft
+      S3_SECRET_KEY: ${S3_PASSWORD:?}
+    depends_on: {control-plane: {condition: service_healthy}}
+
+  # Reads and writes the systems in control-plane/app/connectors. Run only one.
+  connect:
+    <<: *service
+    build: *platform
+    image: dcraft-platform
+    command: ["/usr/local/bin/connect"]
+    environment:
+      <<: *addresses
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      PERSON_HASH_KEY: ${PERSON_HASH_KEY:?}
+      REDIS_URL: *redis-url
+      CONNECT_ALLOWED_INTERNAL_HOSTS: ${CONNECT_ALLOWED_INTERNAL_HOSTS:-}
+    ports: ["127.0.0.1:8184:8184"]   # /hooks/<address> of webhook sources. Put HTTPS before it
+    depends_on: {control-plane: {condition: service_healthy}}
+
+  policyd:
+    <<: *service
+    build: *platform
+    image: dcraft-platform
+    command: ["/usr/local/bin/policyd"]
+    environment:
+      # Address of a SQL gateway or Trino. Readers of encrypted columns then connect to port 8186.
+      SEALED_READER_TARGET: ${SEALED_READER_TARGET:-}
+      SEALED_READER_LISTEN: ${SEALED_READER_TARGET:+:8186}
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+    depends_on: {control-plane: {condition: service_healthy}}
+
+  # AI search. Needs a sign-in service: docker compose --profile search up
+  search:
+    <<: *service
+    profiles: [search]
+    build: *platform
+    image: dcraft-platform
+    command: ["/usr/local/bin/search"]
+    environment:
+      <<: *addresses
+      CONTROL_PLANE_URL: http://control-plane:8000
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+    ports: ["127.0.0.1:8185:8185"]   # only /v1/ and /mcp may be reached from outside. Put HTTPS before it
+    depends_on: {control-plane: {condition: service_healthy}}
+
+volumes: {postgres: , redis: , minio: , nessie: , capture: }

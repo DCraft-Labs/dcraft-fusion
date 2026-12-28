@@ -1,0 +1,54 @@
+# Only agentgateway is published, and only on this machine: put a TLS proxy in front. Every secret comes from the environment.
+services:
+  agentgateway:
+    image: cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    command: ["-f", "/etc/agentgateway/config.yaml"]
+    volumes: ["./config.yaml:/etc/agentgateway/config.yaml:ro"]
+    ports: ["127.0.0.1:${MCP_PORT:-3000}:3000"]
+    environment:
+      OIDC_ISSUER: ${OIDC_ISSUER:?}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?}
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:?}
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+      LAKE_MCP_TOKEN: ${LAKE_MCP_TOKEN:?}
+    depends_on: [policyd, lake-mcp]
+    restart: unless-stopped
+
+  # The same program in front of language models. Starts only with --profile models.
+  model-gateway:
+    profiles: [models]
+    image: cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    command: ["-f", "/etc/agentgateway/models.yaml"]
+    volumes: ["./models.yaml:/etc/agentgateway/models.yaml:ro"]
+    ports: ["127.0.0.1:${MODEL_PORT:-3001}:3000"]
+    environment:
+      OIDC_ISSUER: ${OIDC_ISSUER:?}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?}
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+      # Not ":?": compose checks that even when the profile is off. Without MODEL_URL it does not start.
+      MODEL_NAME: ${MODEL_NAME:-}
+      MODEL_URL: ${MODEL_URL:-}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+    depends_on: [policyd]
+    restart: unless-stopped
+
+  policyd:
+    build: ../../platform-go
+    command: ["/usr/local/bin/policyd"]
+    environment:
+      BANK_ID: ${BANK_ID:?one policyd per customer}
+      CONTROL_PLANE_URL: ${CONTROL_PLANE_URL:?}
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:?}
+      POLICYD_TOKEN: ${POLICYD_TOKEN:?}
+      MCP_LAKE_SERVERS: lake
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: unless-stopped
+
+  lake-mcp:
+    build: ./lake-mcp
+    environment:
+      QUERYFLUX_URL: ${QUERYFLUX_URL:-http://queryflux:8080}
+      LAKE_MCP_TOKEN: ${LAKE_MCP_TOKEN:?}
+    restart: unless-stopped

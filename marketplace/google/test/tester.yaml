@@ -1,0 +1,84 @@
+{{- /* Only for Google's automatic check. A customer never gets this file. Every value is made up for one run. */}}
+{{- $redis := randAlphaNum 24 }}
+{{- $database := randAlphaNum 24 }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "fusion-cdc.secretName" . }}
+type: Opaque
+stringData:
+  DATABASE_URL: postgresql://test:{{ $database }}@{{ .Release.Name }}-test-database:5432/test
+  REDIS_PASSWORD: {{ $redis }}
+  REDIS_URL: redis://:{{ $redis }}@{{ .Release.Name }}-redis-master.{{ .Release.Namespace }}.svc.cluster.local:6379/0
+  {{- range list "JWT_SECRET_KEY" "ENCRYPTION_KEY" "WORKER_SHARED_SECRET" "PERSON_HASH_KEY" "POLICYD_TOKEN" "ADMIN_PASSWORD" }}
+  {{ . }}: {{ randAlphaNum 40 }}
+  {{- end }}
+  TEST_DATABASE_PASSWORD: {{ $database }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-test-database
+spec:
+  selector: {app: test-database}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-test-database
+spec:
+  selector: {matchLabels: {app: test-database}}
+  template:
+    metadata:
+      labels: {app: test-database}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 70, fsGroup: 70, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: postgres
+          image: @registry@/test-database:@version@
+          env:
+            - {name: POSTGRES_USER, value: test}
+            - {name: PGDATA, value: /data/db}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "fusion-cdc.secretName" . }}, key: TEST_DATABASE_PASSWORD}}
+          readinessProbe: {exec: {command: [pg_isready, -U, test]}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-tester
+  annotations:
+    marketplace.cloud.google.com/verification: test
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 2000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: tester
+      image: @registry@:@version@
+      # Through the console, the way a person comes in. Fails when the product is not well after four minutes.
+      command:
+        - python
+        - -c
+        - |
+          import json, sys, time, urllib.request
+          last = "no answer"
+          for _ in range(48):
+              try:
+                  with urllib.request.urlopen(sys.argv[1], timeout=5) as r:
+                      last = json.load(r).get("status")
+                      if last == "healthy":
+                          sys.exit(0)
+              except Exception as e:
+                  last = type(e).__name__
+              time.sleep(5)
+          sys.exit("The product is not well: %s" % last)
+        - http://{{ include "fusion-cdc.fullname" . }}-frontend/api/v1/monitoring/health
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

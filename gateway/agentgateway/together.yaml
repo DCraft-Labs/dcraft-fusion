@@ -1,0 +1,5 @@
+# Added by gateway/compose.yaml. Wins over QUERYFLUX_URL in .env, which is for running alone.
+services:
+  lake-mcp:
+    environment:
+      QUERYFLUX_URL: http://queryflux:8080

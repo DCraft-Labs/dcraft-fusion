@@ -1,0 +1,117 @@
+{{- if .Values.gateways.search.enabled }}
+{{- $s := .Values.gateways.search }}
+{{- $name := include "fusion-cdc.fullname" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-search
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: search
+spec:
+  replicas: {{ $s.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: search
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: search
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 65532 | nindent 8 }}
+      containers:
+        - name: search
+          image: {{ include "fusion-cdc.image" (dict "root" $ "image" .Values.platform.image) }}
+          imagePullPolicy: {{ .Values.platform.image.pullPolicy }}
+          command: ["/usr/local/bin/search"]
+          env:
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" . | quote }}
+            - name: BANK_ID
+              value: {{ .Values.policyd.bankId | quote }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $ "lake" false) | nindent 12 }}
+            {{- include "fusion-cdc.gatewayOIDC" . | nindent 12 }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "WORKER_SHARED_SECRET")) | nindent 12 }}
+            {{- with $s.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8185
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-search
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: search
+  ports:
+    - name: http
+      port: 8185
+      targetPort: http
+{{- if $s.ingress.host }}
+---
+# Only these two addresses are for people and agents. /internal/ is for the control plane.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-search
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+  {{- with $s.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $s.ingress.className }}
+  tls:
+    - hosts: [{{ $s.ingress.host | quote }}]
+      secretName: {{ required "gateways.search.ingress.tlsSecret is required: tokens must not travel unencrypted" $s.ingress.tlsSecret }}
+  rules:
+    - host: {{ $s.ingress.host | quote }}
+      http:
+        paths:
+          {{- range $path := list "/v1" "/mcp" }}
+          - path: {{ $path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}-search
+                port:
+                  name: http
+          {{- end }}
+{{- end }}
+{{- end }}

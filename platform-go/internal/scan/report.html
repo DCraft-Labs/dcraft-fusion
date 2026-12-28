@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>{{.Title}}</title>
+<style>
+:root { color-scheme: light dark; --ink: #1c2530; --soft: #5a6675; --line: #d9dee5; --page: #fff; --band: #f5f7f9; --bad: #a3261b; --look: #8a5a00; --good: #1f6b3a; }
+@media (prefers-color-scheme: dark) { :root { --ink: #e8ecf1; --soft: #a3adba; --line: #333c48; --page: #14191f; --band: #1c232b; --bad: #ff8f84; --look: #f0bd57; --good: #7fd09a; } }
+body { margin: 0 auto; max-width: 62rem; padding: 2.5rem 1.25rem 4rem; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 .25rem; text-wrap: balance; }
+h2 { font-size: 1.15rem; margin: 2.5rem 0 .75rem; }
+p { margin: 0 0 .5rem; max-width: 44rem; }
+.soft { color: var(--soft); }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; margin: 1.5rem 0 0; padding: 1rem 0; border-block: 1px solid var(--line); }
+dt { color: var(--soft); font-size: .85rem; }
+dd { margin: 0; font-size: 1.15rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+ul.found { list-style: none; margin: 0; padding: 0; }
+ul.found li { padding: .9rem 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 7rem 1fr; gap: 1rem; }
+.level { font-size: .85rem; font-weight: 600; }
+.problem { color: var(--bad); } .look { color: var(--look); } .fine { color: var(--good); }
+.what { font-weight: 600; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: .45rem .75rem .45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+td { overflow-wrap: anywhere; min-width: 4rem; }
+th { color: var(--soft); font-weight: 600; }
+@media (max-width: 36rem) { ul.found li { grid-template-columns: 1fr; gap: .25rem; } }
+</style>
+</head>
+<body>
+<h1>{{.Title}}</h1>
+<p class="soft">{{.Of}}, {{at .Taken}}</p>
+{{with .Facts}}<dl>{{range .}}<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>{{end}}
+<h2>What was found</h2>
+{{if .Findings}}<ul class="found">{{range .Findings}}
+<li><span class="level {{.Level}}">{{.Level}}</span><div><p class="what">{{.What}}</p>{{with .Why}}<p>{{.}}</p>{{end}}{{with .Do}}<p class="soft">{{.}}</p>{{end}}</div></li>{{end}}
+</ul>{{else}}<p>Nothing that needs attention.</p>{{end}}
+{{range .Tables}}{{if .Rows}}<h2>{{.Title}}</h2>
+<div class="wide"><table><thead><tr>{{range .Head}}<th>{{.}}</th>{{end}}</tr></thead><tbody>{{range .Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</tbody></table></div>{{end}}{{end}}
+{{with .Limits}}<h2>What this does not say</h2>{{range .}}<p>{{.}}</p>{{end}}{{end}}
+<p class="soft">Made by dcraft scan on this computer. It only read, and it sent nothing anywhere.</p>
+</body>
+</html>

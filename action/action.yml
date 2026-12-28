@@ -1,0 +1,58 @@
+name: DCraft check
+description: Shows what a pull request changes in DCraft and tries changed tables and transforms on sample rows. Saves nothing.
+author: DCraft
+branding: {icon: check-square, color: blue}
+
+inputs:
+  folder:
+    description: Folder with the settings, as "dcraft export" writes them
+    required: true
+  url:
+    description: Address of the installation, such as https://dcraft.example.com
+    required: true
+  user:
+    description: User of the installation. Give it a user of its own
+    required: true
+  password:
+    description: Its password, from a secret of the repository
+    required: true
+  image:
+    description: The platform image of your installation, best with its digest. The tool is taken from it. Sign in to its registry before
+    default: ""
+  tool:
+    description: Path of the tool dcraft, when it is on the machine already
+    default: ""
+  strict:
+    description: '"true" also fails when a person has to agree to a change'
+    default: "false"
+  comment:
+    description: '"true" writes the result as one comment, which later runs change. Needs the permission pull-requests write'
+    default: "false"
+  token:
+    description: Token for the comment
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: '"passed" or "failed"'
+    value: ${{ steps.check.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      run: bash "$ACTION_FOLDER/check.sh"
+      # Values reach the script only as variables, so that none of them can be read as a command.
+      env:
+        ACTION_FOLDER: ${{ github.action_path }}
+        DCRAFT_URL: ${{ inputs.url }}
+        DCRAFT_USER: ${{ inputs.user }}
+        DCRAFT_PASSWORD: ${{ inputs.password }}
+        FOLDER: ${{ inputs.folder }}
+        IMAGE: ${{ inputs.image }}
+        TOOL: ${{ inputs.tool }}
+        STRICT: ${{ inputs.strict }}
+        COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.token }}
+        PULL_REQUEST: ${{ github.event.pull_request.number }}

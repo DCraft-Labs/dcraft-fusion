@@ -1,0 +1,138 @@
+{{- if .Values.gateways.ai.enabled }}
+{{- if not .Values.gateways.sql.enabled }}{{ fail "gateways.ai needs gateways.sql.enabled: its lake tools send every query through the SQL gateway" }}{{ end }}
+{{- $g := .Values.gateways.ai }}
+{{- $name := include "fusion-cdc.fullname" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-agentgateway
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+data:
+  {{- $swap := dict
+        "http://lake-mcp:8183" (printf "http://%s-lake-mcp:8183" $name)
+        "host: policyd:8182" (printf "host: %s-policyd:8182" $name) }}
+  {{- if .Values.gateways.search.enabled }}
+  {{- /* Only when it runs: a target that does not answer closes the whole gateway. */}}
+  {{- $before := "  policies:\n    mcpAuthentication:" }}
+  {{- $_ := set $swap $before (printf "  - name: search\n    mcp:\n      host: http://%s-search:8185/mcp\n    policies:\n      backendAuth:\n        passthrough: {}   # it checks the caller's own token again\n\n%s" $name $before) }}
+  {{- end }}
+  {{- if .Values.policyd.tls.secretName }}
+  {{- /* The port for the tool check is encrypted then, and the gateway checks the name in the certificate. */}}
+  {{- $auth := "        policies:\n          backendAuth:\n            key:\n              value: \"$POLICYD_TOKEN\"" }}
+  {{- $_ := set $swap $auth (printf "%s\n          backendTLS:\n            root: /etc/policyd-ca/ca.crt\n            hostname: %s-policyd" $auth $name) }}
+  {{- end }}
+  config.yaml: |
+    {{- include "fusion-cdc.gatewayFile" (dict "root" $ "file" "files/agentgateway/config.yaml" "swap" $swap) | nindent 4 }}
+{{- range $part := list "agentgateway" "lake-mcp" }}
+{{- $v := eq $part "agentgateway" | ternary $g.agentgateway $g.lakeMcp }}
+{{- $port := eq $part "agentgateway" | ternary 3000 8183 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $part }}
+spec:
+  replicas: {{ $v.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $part }}
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $part }}
+      annotations:
+        checksum/gateway: {{ printf "%s%s" ($.Files.Get "files/agentgateway/config.yaml") (toYaml $g) | sha256sum }}
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 65532 | nindent 8 }}
+      containers:
+        - name: {{ $part }}
+          {{- if eq $part "agentgateway" }}
+          image: {{ $v.image | quote }}
+          args: ["-f", "/etc/agentgateway/config.yaml"]
+          {{- else }}
+          image: {{ include "fusion-cdc.image" (dict "root" $ "image" $v.image) }}
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          {{- end }}
+          env:
+            {{- if eq $part "agentgateway" }}
+            {{- include "fusion-cdc.gatewayOIDC" $ | nindent 12 }}
+            - name: MCP_PUBLIC_URL
+              value: {{ required "gateways.ai.publicUrl is required: the address agents use, ending in /mcp" $g.publicUrl | quote }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "POLICYD_TOKEN" "LAKE_MCP_TOKEN")) | nindent 12 }}
+            {{- else }}
+            - name: QUERYFLUX_URL
+              value: http://{{ $name }}-queryflux:8080
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "LAKE_MCP_TOKEN")) | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if eq $part "agentgateway" }}
+            - name: config
+              mountPath: /etc/agentgateway
+            {{- if $.Values.policyd.tls.secretName }}
+            - name: policyd-ca
+              mountPath: /etc/policyd-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if eq $part "agentgateway" }}
+        - name: config
+          configMap:
+            name: {{ $name }}-agentgateway
+        {{- with $.Values.policyd.tls.secretName }}
+        - name: policyd-ca
+          secret:
+            secretName: {{ . | quote }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $part }}
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: http
+{{- end }}
+{{- end }}

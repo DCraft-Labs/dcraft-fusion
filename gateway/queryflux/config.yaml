@@ -1,0 +1,96 @@
+# QueryFlux 0.4.0. render.py fills in "${NAME}" from the environment when the container
+# starts, because QueryFlux does not do that itself. ":-" gives a value for when it is not set.
+# Never put a secret in this file.
+queryflux:
+  externalAddress: "${GATEWAY_URL}"
+  frontends:
+    trinoHttp: {enabled: true, port: 8080}
+  # With a database, settings stored there would silently replace this file.
+  persistence: {type: inMemory}
+  # Never remove this. QueryFlux otherwise reads its settings again after 30 seconds, finds no
+  # guardrails in its memory, and from then on runs every query without them.
+  configReloadIntervalSecs: 0
+  adminApi: # always on; compose.yaml does not publish the port
+    port: 9000
+    username: "${QUERYFLUX_ADMIN_USER}"
+    password: "${QUERYFLUX_ADMIN_PASSWORD}"
+
+auth:
+  provider: oidc
+  required: true
+  oidc:
+    issuer: "${OIDC_ISSUER}"
+    jwksUri: "${OIDC_JWKS_URL}"
+    audience: "${OIDC_AUDIENCE}"
+    groupsClaim: groups
+    rolesClaim: roles
+    # policyd recognises people and agents by these. Without them it refuses everyone.
+    attributeClaims: [sub, azp, client_id, email, email_verified, act]
+
+clusters:
+  trino:
+    engine: trino
+    enabled: true
+    endpoint: "${SHORTCUTS_URL:-http://trino:8080}"
+    queryAuth: {type: impersonate} # Trino's own history then shows the person
+  duckdb:
+    engine: duckDbHttp
+    enabled: true
+    endpoint: http://duckdb:4321
+    auth: {type: basic, username: queryflux, password: "${DUCKDB_PASSWORD}"}
+  # regions: clusters (render.py puts one Trino for each entry of SQL_REGIONS here)
+
+clusterGroups:
+  trino: {enabled: true, maxRunningQueries: 20, members: [trino]}
+  duckdb: {enabled: true, maxRunningQueries: 4, members: [duckdb]}
+  # regions: groups
+
+# DuckDB answers small queries fast. A client asks for it with "X-Engine: duckdb".
+routers:
+  # regions: router
+  - type: header
+    headerName: x-engine
+    headerValueToGroup: {duckdb: duckdb, trino: trino}
+  - type: protocolBased
+    trinoHttp: trino
+routingFallback: trino
+
+translation: {errorOnUnsupported: true}
+
+# QueryFlux needs the column lists to mask columns in SELECT *.
+catalogProvider:
+  type: icebergRest
+  uri: "${ICEBERG_REST_URI}"
+  warehouse: "${ICEBERG_WAREHOUSE}"
+  catalogName: iceberg
+
+guardrails:
+  global:
+    - {kind: built_in, name: read_only}
+    # Refuses what the access hook is never told about. An error in it also refuses.
+    - kind: python_script
+      timeout_ms: 2000
+      script: "${file:guards/tables_only.py}"
+    # Cost. If policyd is away, queries run.
+    - kind: http_webhook
+      url: "${POLICYD_URL}/v1/queryflux/guard?client=${CLIENT_DIALECT:-trino}"
+      timeout_ms: 1000
+      retry_count: 0
+      fail_behavior: allow
+      headers: {Authorization: "Bearer ${POLICYD_TOKEN}"}
+
+# Access and residency. If policyd is away, queries are refused.
+accessControl:
+  defaultConnection: policyd
+  connections:
+    policyd:
+      provider: opa
+      opa:
+        url: "${POLICYD_URL}"
+        decisionPath: /v1/data/queryflux/access
+        timeoutMs: 2000
+        bearerToken: "${POLICYD_TOKEN}"
+      operations: [table.select]
+      onMissingSchema: deny
+      failOpen: false
+      cacheTtlMs: 0

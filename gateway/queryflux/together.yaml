@@ -1,0 +1,8 @@
+# Added by gateway/compose.yaml. Wins over POLICYD_URL in .env, which is for running alone.
+services:
+  queryflux:
+    environment:
+      POLICYD_URL: http://policyd:8181
+  shortcuts:
+    environment:
+      POLICYD_URL: http://policyd:8181

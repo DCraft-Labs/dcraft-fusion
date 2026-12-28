@@ -1,0 +1,285 @@
+{{- if .Values.gateways.sql.enabled }}
+{{- if not .Values.policyd.enabled }}{{ fail "gateways.sql needs policyd.enabled: without it every query would be refused" }}{{ end }}
+{{- $g := .Values.gateways.sql }}
+{{- $name := include "fusion-cdc.fullname" . }}
+{{- $warehouse := required "gateways.sql.lake.warehouse is required" $g.lake.warehouse }}
+{{- $catalog := $g.lake.catalogUri | default (printf "http://%s:%v/iceberg/" (include "fusion-cdc.nessieHost" .) .Values.nessie.service.apiPort) }}
+{{- range (list $warehouse $catalog) }}{{ if contains "'" . }}{{ fail "gateways.sql.lake: warehouse and catalogUri must not contain a quote" }}{{ end }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-queryflux
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+data:
+  # Placeholders are filled in memory when the container starts, so no secret is in here.
+  config.yaml: |
+    {{- include "fusion-cdc.gatewayFile" (dict "root" $ "file" "files/queryflux/config.yaml" "swap" (dict
+          "http://trino:8080" (printf "http://%s-trino:8080" $name)
+          "http://duckdb:4321" (printf "http://%s-duckdb:4321" $name))) | nindent 4 }}
+  render.py: |
+    {{- .Files.Get "files/queryflux/render.py" | nindent 4 }}
+  tables_only.py: |
+    {{- .Files.Get "files/queryflux/tables_only.py" | nindent 4 }}
+  {{- if $g.snowflake.enabled }}
+  snowflake.yaml: |
+    {{- .Files.Get "files/queryflux/snowflake.yaml" | nindent 4 }}
+  {{- end }}
+  by_region.py: |
+    {{- .Files.Get "files/queryflux/by_region.py" | nindent 4 }}
+  sitecustomize.py: |
+    {{- .Files.Get "files/queryflux/sitecustomize.py" | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-engines
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+data:
+  config.properties: |
+    {{- .Files.Get "files/queryflux/config.properties" | nindent 4 }}
+  iceberg.properties: |
+    {{- .Files.Get "files/queryflux/iceberg.properties" | nindent 4 }}
+  init.sql: |
+    {{- .Files.Get "files/queryflux/init.sql" | nindent 4 }}
+  attach.sql: |
+    -- Without "none" the catalog's own storage keys would be used instead of the key that can only read.
+    ATTACH '{{ $warehouse }}' AS iceberg
+      (TYPE iceberg, ENDPOINT '{{ $catalog }}', AUTHORIZATION_TYPE 'none', ACCESS_DELEGATION_MODE 'none', READ_ONLY);
+{{- $parts := list "queryflux" "trino" "duckdb" }}
+{{- if $g.snowflake.enabled }}{{ $parts = append $parts "queryflux-snowflake" }}{{ end }}
+{{- range $part := $parts }}
+{{- $snowflake := eq $part "queryflux-snowflake" }}
+{{- $flux := hasPrefix "queryflux" $part }}
+{{- $v := index $g ($flux | ternary "queryflux" $part) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $part }}
+spec:
+  replicas: 1
+  {{- if not (eq $part "queryflux") }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $part }}
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $part }}
+      annotations:
+        checksum/gateway: {{ printf "%s%s%s%s%s%s%s%s" ($.Files.Get "files/queryflux/snowflake.yaml") ($.Files.Get "files/queryflux/by_region.py") ($.Files.Get "files/queryflux/sitecustomize.py") ($.Files.Get "files/queryflux/config.yaml") ($.Files.Get "files/queryflux/render.py") ($.Files.Get "files/queryflux/tables_only.py") ($.Files.Get "files/queryflux/init.sql") (toYaml $g) | sha256sum }}
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 1000 | nindent 8 }}
+      containers:
+        - name: {{ $part }}
+          image: {{ $v.image | quote }}
+          {{- if $flux }}
+          command: ["sh", "-c", "python3 /gateway/render.py /gateway/config.yaml /run/queryflux/config.yaml{{ $snowflake | ternary " /gateway/snowflake.yaml" "" }} && export PYTHONPATH=/gateway/python:$(/opt/venv/bin/python3 -c 'import site; print(site.getsitepackages()[0])') && exec /app/queryflux --config /run/queryflux/config.yaml"]
+          {{- else if eq $part "duckdb" }}
+          command: ["/duckdb", "-init", "/config/init.sql"]
+          {{- end }}
+          env:
+            {{- if $flux }}
+            - name: GATEWAY_URL
+              {{- if $snowflake }}
+              value: {{ required "gateways.sql.snowflake.publicUrl is required: the address Snowflake clients use" $g.snowflake.publicUrl | quote }}
+              {{- else }}
+              value: {{ required "gateways.sql.publicUrl is required: the address clients use" $g.publicUrl | quote }}
+              {{- end }}
+            - name: CLIENT_DIALECT
+              value: {{ $snowflake | ternary "snowflake" "trino" }}
+            {{- if $snowflake }}
+            - name: SNOWFLAKE_USERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "gateways.sql.snowflake.usersSecret is required: a secret with the key users" $g.snowflake.usersSecret | quote }}
+                  key: users
+            {{- end }}
+            {{- if $g.shortcuts.enabled }}
+            - name: SHORTCUTS_URL
+              value: http://{{ $name }}-shortcuts:8080
+            {{- end }}
+            {{- include "fusion-cdc.gatewayOIDC" $ | nindent 12 }}
+            - name: POLICYD_URL
+              value: http://{{ $name }}-policyd:8181
+            - name: QUERYFLUX_ADMIN_USER
+              value: fusion
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "POLICYD_TOKEN" "QUERYFLUX_ADMIN_PASSWORD" "DUCKDB_PASSWORD")) | nindent 12 }}
+            {{- if $g.regions }}
+            {{- $list := list }}
+            {{- range $g.regions }}
+            {{- $list = append $list (printf "%s=%s" (required "gateways.sql.regions: name is required" .name) (required "gateways.sql.regions: url is required" .url)) }}
+            {{- end }}
+            - name: SQL_REGIONS
+              value: {{ join "," $list | quote }}
+            {{- range $r := $g.regions }}
+            {{- if $r.loginSecret }}
+            {{- range $key := list "username" "password" }}
+            - name: SQL_REGION_{{ $r.name | upper | replace "-" "_" }}_{{ eq $key "username" | ternary "USER" "PASSWORD" }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $r.loginSecret }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- else }}
+            - name: S3_ENDPOINT
+              value: {{ required "gateways.sql.lake.s3Endpoint is required" $g.lake.s3Endpoint | quote }}
+            - name: S3_REGION
+              value: {{ $g.lake.s3Region | quote }}
+            {{- end }}
+            {{- if eq $part "trino" }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "S3_ACCESS_KEY=LAKE_READ_ACCESS_KEY" "S3_SECRET_KEY=LAKE_READ_SECRET_KEY")) | nindent 12 }}
+            {{- end }}
+            {{- if eq $part "duckdb" }}
+            # Its secrets are files, because a query could read them here.
+            - name: HOME
+              value: /data
+            - name: DUCKDB_HTTPSERVER_FOREGROUND
+              value: "1"
+            {{- end }}
+            - name: ICEBERG_REST_URI
+              value: {{ $catalog | quote }}
+            - name: ICEBERG_WAREHOUSE
+              value: {{ $warehouse | quote }}
+          ports:
+            - name: http
+              containerPort: {{ $snowflake | ternary 8443 (eq $part "duckdb" | ternary 4321 8080) }}
+          {{- if eq $part "trino" }}
+          startupProbe:
+            exec:
+              command: ["/usr/lib/trino/bin/health-check"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["/usr/lib/trino/bin/health-check"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          {{- else }}
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          {{- end }}
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $flux }}
+            - name: rendered
+              mountPath: /run/queryflux
+            - name: config
+              mountPath: /gateway
+            {{- else if eq $part "trino" }}
+            - name: data
+              mountPath: /data/trino
+            - name: config
+              mountPath: /etc/trino/config.properties
+              subPath: config.properties
+            - name: catalog
+              mountPath: /etc/trino/catalog
+            {{- else }}
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /config
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if $flux }}
+        - name: rendered
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: config
+          configMap:
+            name: {{ $name }}-queryflux
+            items:
+              - {key: config.yaml, path: config.yaml}
+              - {key: render.py, path: render.py}
+              - {key: tables_only.py, path: guards/tables_only.py}
+              - {key: by_region.py, path: guards/by_region.py}
+              - {key: sitecustomize.py, path: python/sitecustomize.py}
+              {{- if $snowflake }}
+              - {key: snowflake.yaml, path: snowflake.yaml}
+              {{- end }}
+        {{- else }}
+        - name: data
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: {{ $name }}-engines
+        {{- end }}
+        {{- if eq $part "duckdb" }}
+        - name: secrets
+          secret:
+            secretName: {{ include "fusion-cdc.secretName" $ }}
+            defaultMode: 0440
+            items:
+              - {key: LAKE_READ_ACCESS_KEY, path: s3_access_key}
+              - {key: LAKE_READ_SECRET_KEY, path: s3_secret_key}
+              - {key: DUCKDB_PASSWORD, path: duckdb_password}
+        {{- end }}
+        {{- if eq $part "trino" }}
+        - name: catalog
+          configMap:
+            name: {{ $name }}-engines
+            items:
+              - {key: iceberg.properties, path: iceberg.properties}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $part }}
+  ports:
+    - name: http
+      port: {{ $snowflake | ternary 8443 (eq $part "duckdb" | ternary 4321 8080) }}
+      targetPort: http
+{{- end }}
+{{- end }}

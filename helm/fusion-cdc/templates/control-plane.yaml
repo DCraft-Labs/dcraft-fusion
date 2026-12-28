@@ -1,0 +1,283 @@
+{{- include "fusion-cdc.checkWorkers" . }}
+{{- if .Values.controlPlane.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-control-plane
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  {{- if not .Values.controlPlane.autoscaling.enabled }}
+  replicas: {{ .Values.controlPlane.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}-control-plane
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Release.Name }}-control-plane
+        app.kubernetes.io/component: control-plane
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/part-of: fusion-cdc
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.controlPlane.service.port }}"
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ .Release.Name }}-control-plane-sa
+      securityContext:
+        {{- toYaml .Values.controlPlane.podSecurityContext | nindent 8 }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- range . }}
+        - {{- toYaml . | nindent 10 }}
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $.Release.Name }}-control-plane
+        {{- end }}
+      {{- end }}
+      containers:
+        - name: control-plane
+          image: {{ include "fusion-cdc.controlPlaneImage" . }}
+          imagePullPolicy: {{ .Values.controlPlane.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.controlPlane.service.port }}
+          env:
+            - name: LOG_LEVEL
+              value: {{ .Values.controlPlane.config.logLevel | quote }}
+            - name: APP_ENV
+              value: {{ .Values.controlPlane.config.environment | quote }}
+            - name: CORS_ORIGINS
+              value: {{ .Values.controlPlane.config.corsOrigins | quote }}
+            # app/services/committer_provisioner.py: RELEASE_NAME reproduces
+            # the Helm committer template's naming scheme
+            # (`{release}-committer-{hash}`) so a dynamically-provisioned
+            # committer replaces the exact same object a manual
+            # committer.targets entry would have rendered. TRANSFORM_WORKER_IMAGE
+            # is the image the committer Deployment runs (same image as
+            # transform-worker — iceberg_committer.py ships in it).
+            - name: RELEASE_NAME
+              value: {{ .Release.Name | quote }}
+            - name: TRANSFORM_WORKER_IMAGE
+              value: {{ include "fusion-cdc.transformWorkerImage" . | quote }}
+            - name: COMMITTER_SERVICE_ACCOUNT
+              value: {{ printf "%s-cdc-worker-sa" .Release.Name | quote }}
+            - name: TRANSFORM_WORKER_DEPLOYMENT_NAME
+              value: {{ printf "%s-transform-worker" (include "fusion-cdc.fullname" .) | quote }}
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: JWT_EXPIRATION_MINUTES
+              value: {{ .Values.controlPlane.config.accessTokenExpireMinutes | quote }}
+            - name: CAPTURE_FIRST_LOAD
+              value: {{ .Values.controlPlane.captureFirstLoad | default (include "fusion-cdc.captureTypes" .) | quote }}
+            {{- if .Values.policyd.tls.secretName }}
+            - name: POLICYD_URL
+              value: {{ printf "https://%s-policyd:8443" (include "fusion-cdc.fullname" .) | quote }}
+            - name: POLICYD_CA_FILE
+              value: /etc/policyd-ca/ca.crt
+            {{- else }}
+            - name: POLICYD_URL
+              value: {{ printf "http://%s-policyd:8181" (include "fusion-cdc.fullname" .) | quote }}
+            {{- end }}
+            # The same value as the capture worker: above it capture waits, and the console says so.
+            - name: STREAM_MAX_REDIS_MEM_PCT
+              value: {{ .Values.captureWorker.streamMaxRedisMemPct | quote }}
+            - name: TABLE_CHECKS
+              value: {{ .Values.controlPlane.tableChecks | quote }}
+            {{- /* The committers it starts cannot be given the Redis certificates. */}}
+            - name: COMMITTER_AUTO_PROVISION_ENABLED
+              value: {{ and .Values.controlPlane.committerAutoProvision (not .Values.redis.tls.secretName) | quote }}
+            {{- with .Values.controlPlane.oidc }}
+            {{- if .issuer }}
+            - name: OIDC_ISSUER
+              value: {{ .issuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ required "controlPlane.oidc.clientId is required with controlPlane.oidc.issuer" .clientId | quote }}
+            {{- with .jwksUri }}
+            - name: OIDC_JWKS_URI
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .algorithms }}
+            - name: OIDC_ALGORITHMS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            - name: CONNECT_URL
+              value: {{ printf "http://%s-connect:8183" (include "fusion-cdc.fullname" .) | quote }}
+            {{- if .Values.lakeops.enabled }}
+            - name: LAKEOPS_URL
+              value: {{ printf "http://%s-lakeops:8187" (include "fusion-cdc.fullname" .) | quote }}
+            {{- end }}
+            {{- if .Values.gateways.search.enabled }}
+            - name: SEARCH_URL
+              value: {{ printf "http://%s-search:8185" (include "fusion-cdc.fullname" .) | quote }}
+            - name: SEARCH_LOG_DAYS
+              value: {{ .Values.gateways.search.logDays | quote }}
+            {{- end }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $ "storage" true) | nindent 12 }}
+            - name: LAKE_KEYS
+              value: {{ ternary "true" "false" (ne .Values.lakeSink.s3SecretName "") | quote }}
+            - name: LAKE_OWN_IDENTITY
+              value: {{ .Values.lakeSink.ownIdentity | quote }}
+            - name: PROXIES_IN_FRONT
+              value: {{ .Values.controlPlane.proxiesInFront | quote }}
+            - name: SIGN_IN_FAILURES_PER_ADDRESS
+              value: {{ .Values.controlPlane.signInFailuresPerAddress | quote }}
+            - name: CONNECT_OWN_IDENTITY
+              value: {{ .Values.connect.ownIdentity | quote }}
+            {{- with .Values.controlPlane.alerts }}
+            - name: CONSOLE_URL
+              value: {{ .consoleUrl | quote }}
+            - name: ALERT_ALLOWED_INTERNAL_HOSTS
+              value: {{ .allowedInternalHosts | quote }}
+            - name: SMTP_HOST
+              value: {{ .smtpHost | quote }}
+            - name: SMTP_PORT
+              value: {{ .smtpPort | quote }}
+            - name: SMTP_USERNAME
+              value: {{ .smtpUsername | quote }}
+            - name: SMTP_FROM
+              value: {{ .smtpFrom | quote }}
+            - name: SMTP_SECURITY
+              value: {{ .smtpSecurity | quote }}
+            {{- end }}
+            - name: ADMIN_USERNAME
+              value: {{ .Values.controlPlane.admin.username | quote }}
+            {{- with .Values.controlPlane.admin.email }}
+            - name: ADMIN_EMAIL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fusion-cdc.secretName" . }}
+                  key: ADMIN_PASSWORD
+                  optional: true
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fusion-cdc.secretName" . }}
+                  key: SMTP_PASSWORD
+                  optional: true
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "DATABASE_URL" "REDIS_URL" "JWT_SECRET_KEY" "ENCRYPTION_KEY" "WORKER_SHARED_SECRET" "PERSON_HASH_KEY" "POLICYD_TOKEN")) | nindent 12 }}
+            {{- with .Values.controlPlane.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /api/v1/monitoring/health
+              port: {{ .Values.controlPlane.service.port }}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/v1/monitoring/health
+              port: {{ .Values.controlPlane.service.port }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+          startupProbe:
+            httpGet:
+              path: /api/v1/monitoring/health
+              port: {{ .Values.controlPlane.service.port }}
+            failureThreshold: 60  # the first start also prepares the database
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.controlPlane.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "fusion-cdc.redisTLSMount" . | nindent 12 }}
+            {{- if .Values.policyd.tls.secretName }}
+            - name: policyd-ca
+              mountPath: /etc/policyd-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "fusion-cdc.redisTLSVolume" . | nindent 8 }}
+        {{- with .Values.policyd.tls.secretName }}
+        - name: policyd-ca
+          secret:
+            secretName: {{ . | quote }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-control-plane-svc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  selector:
+    app.kubernetes.io/name: {{ .Release.Name }}-control-plane
+  ports:
+    - name: http
+      port: {{ .Values.controlPlane.service.port }}
+      targetPort: {{ .Values.controlPlane.service.port }}
+  type: {{ .Values.controlPlane.service.type }}
+---
+{{- if .Values.controlPlane.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ .Release.Name }}-control-plane-hpa
+  namespace: {{ .Release.Namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ .Release.Name }}-control-plane
+  minReplicas: {{ .Values.controlPlane.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.controlPlane.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.controlPlane.autoscaling.targetCPUUtilizationPercentage }}
+    {{- with .Values.controlPlane.autoscaling.targetMemoryUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ . }}
+    {{- end }}
+{{- end }}
+---
+{{- if .Values.controlPlane.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-control-plane-pdb
+  namespace: {{ .Release.Namespace }}
+spec:
+  minAvailable: {{ .Values.controlPlane.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}-control-plane
+{{- end }}
+{{- end }}

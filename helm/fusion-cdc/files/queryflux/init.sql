@@ -1,0 +1,1 @@
+../../../../gateway/queryflux/duckdb/init.sql

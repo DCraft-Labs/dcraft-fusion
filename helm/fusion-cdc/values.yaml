@@ -1,0 +1,700 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Fusion CDC Engine — Helm Chart Default Values
+# Override with: helm install -f my-values.yaml ...  The required values are listed under
+# controlPlane.secrets, controlPlane.admin, global.databaseUrl and redis.password.
+# ─────────────────────────────────────────────────────────────────────────────
+
+global:
+  # Image registry prefix — set to your private registry in production
+  imageRegistry: ""
+  # Pull secrets for private registries
+  imagePullSecrets: []
+  # PostgreSQL for the control plane. REQUIRED unless controlPlane.secrets.secretName is set.
+  # postgresql://user:password@host:5432/database
+  databaseUrl: ""
+  # Redis to use when redis.enabled is false: redis://:password@host:6379/0
+  redisUrl: ""
+  # Machines the pods of this chart run on, by label, and the marks (taints) they accept. Empty: any machine.
+  nodeSelector: {}
+  tolerations: []
+
+# Customers type addresses of lakes, databases and stores. Refused are this installation (every *.svc name and
+# name without a dot), the machine it runs on and metadata services. Other private networks are open.
+addresses:
+  allowedInternalHosts: []  # host or host:port that is refused otherwise, such as minio.storage.svc:9000
+  internalNetworks: []      # more networks of this installation that are refused, such as 10.1.0.0/16
+
+# ── Control Plane ─────────────────────────────────────────────────────────────
+controlPlane:
+  enabled: true
+  replicaCount: 2
+  # Proxies that add the caller's address (X-Forwarded-For): the console or the ingress is one. With a load
+  # balancer before it, set 2: otherwise everybody shares one address, and one guesser stops all sign-ins.
+  proxiesInFront: 1
+  signInFailuresPerAddress: 50  # wrong passwords in 15 minutes, 0 = no limit
+
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-control-plane
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+
+  # Alerts by email and to addresses inside your network. The password is in the secret (SMTP_PASSWORD).
+  alerts:
+    consoleUrl: ""            # address of the console, for links in messages
+    allowedInternalHosts: ""  # comma-separated
+    smtpHost: ""              # empty: no email
+    smtpPort: 587
+    smtpUsername: ""
+    smtpPassword: ""
+    smtpFrom: ""
+    smtpSecurity: starttls    # starttls | ssl | none
+
+  service:
+    type: ClusterIP
+    port: 8000
+
+  ingress:
+    enabled: false
+    className: nginx
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/limit-rps: "100"
+    hosts:
+      - host: api.dcraftfusion.io
+        paths:
+          - path: /api
+            pathType: Prefix
+    tls:
+      - secretName: fusion-tls
+        hosts:
+          - api.dcraftfusion.io
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 2Gi        # four server processes need 850 MB without any work
+
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 0  # off: more copies do not lower the memory of each
+
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+  # Compare row counts, newest rows and empty values of every table with its source.
+  tableChecks: true
+  # The control plane creates one committer Deployment per connection with its own Kubernetes rights.
+  # It is switched off when redis.tls is on, because those pods would not get the certificates.
+  committerAutoProvision: true
+
+  # Sign in to the console through your own identity provider. Empty: our own login.
+  oidc:
+    issuer: ""
+    clientId: ""
+    jwksUri: ""             # empty: <issuer>/.well-known/jwks.json
+    algorithms: ""          # empty: RS256
+
+  config:
+    logLevel: INFO
+    environment: production
+    accessTokenExpireMinutes: 30
+    corsOrigins: "https://app.dcraftfusion.io"
+
+  extraEnv: []   # for example AWS_ACCESS_KEY_ID from a secret, for destinations without own keys
+
+  # The image has a user name, not a number, so Kubernetes needs the number here.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 2000
+    runAsGroup: 2000
+    fsGroup: 2000
+    seccompProfile:
+      type: RuntimeDefault
+
+  # Source types whose first load the Rust worker does, for example "mongodb,mysql,postgres".
+  # Follows from captureWorker when empty.
+  captureFirstLoad: ""
+
+  # REQUIRED. Nothing has a default, because a default in a public chart is not a secret.
+  # Use an existing secret (secretName) in production. It needs these keys:
+  #   DATABASE_URL, REDIS_URL, JWT_SECRET_KEY, ENCRYPTION_KEY, WORKER_SHARED_SECRET,
+  #   PERSON_HASH_KEY, POLICYD_TOKEN, and for the first start ADMIN_PASSWORD
+  # NEVER change ENCRYPTION_KEY (saved source passwords become unreadable) or PERSON_HASH_KEY
+  # (erased people could be loaded again).
+  secrets:
+    secretName: ""
+    jwtSecretKey: ""
+    encryptionKey: ""
+    workerSharedSecret: ""
+    personHashKey: ""       # 32 characters or more
+    policydToken: ""
+    # Only for the gateways. The lake key must not be able to write.
+    lakeReadAccessKey: ""
+    lakeReadSecretKey: ""
+    queryfluxAdminPassword: ""   # 16 characters or more
+    duckdbPassword: ""           # 16 characters or more
+    lakeMcpToken: ""
+    modelApiKey: ""             # only for gateways.models; any text for a model that asks for no key
+
+  # The first administrator, created only while there are no users.
+  admin:
+    username: admin
+    email: ""
+    password: ""
+
+# ── CDC Workers (Python, older) ───────────────────────────────────────────────
+# captureWorker (Rust) replaces these. A source type may be read by one of the two, never both:
+# the chart refuses to render when both would read the same type.
+cdcWorkers:
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-worker
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+
+  # Enable per source-type worker
+  postgres:
+    enabled: false
+    replicas: 1
+    storage: 5Gi
+    storageClass: standard
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+  mysql:
+    enabled: false
+    replicas: 1
+    storage: 5Gi
+    storageClass: standard
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+  mongodb:
+    enabled: false
+    replicas: 1
+    storage: 5Gi
+    storageClass: standard
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+
+  # Autoscaling (requires Prometheus Adapter)
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+
+  metricsPort: 8080
+
+# ── Frontend ──────────────────────────────────────────────────────────────────
+frontend:
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-frontend
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+  ingress:
+    enabled: false
+    className: nginx
+    annotations: {}
+    host: app.dcraftfusion.io
+    tlsSecretName: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# ── Transform Worker ──────────────────────────────────────────────────────────
+# Writes to PostgreSQL destinations. Iceberg destinations are written by lakeSink.
+transformWorker:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-transform-worker
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+  duckdbThreads: "2"
+  duckdbMemoryLimit: 3GB
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 4000m
+      memory: 4Gi
+
+# ── Iceberg Committer (v1.3.4 Fix 1) ───────────────────────────────────────────
+# The v1.2.39 single-committer redesign ships in the transform-worker image
+# (iceberg_committer.py) but nothing in the shipped system runs it. This
+# Deployment renders one committer pod per (connection, table) target listed
+# below; each pod runs `python iceberg_committer.py --connection-id <id>
+# --table <table> --namespace <ns>` which drains the pending-files Redis list
+# and registers staged Parquet files in a single Iceberg commit via
+# table.transaction().add_files(). Set committer.enabled=true to render the
+# runner; add one target per active staged (conn, table) pair. Liveness and
+# readiness probes exec a Python one-liner that checks the pending-list
+# length (drain lag) in Redis against the thresholds below. A headless
+# Service is created per target for metrics scraping.
+committer:
+  enabled: false
+  replicas: 1
+  metricsPort: 8081
+  # Drain-lag thresholds (pending-files list length) for the exec probes.
+  readinessLagThreshold: 1000
+  livenessLagThreshold: 5000
+  # Tunables forwarded to the committer via env vars (see iceberg_committer.py).
+  lockTtlS: 30
+  # v1.3.6 Bug #9: larger drain batches amortize per-commit catalog overhead
+  # when 6 producers stage faster than a single committer can register.
+  drainBatch: 300
+  drainTimeoutMs: 5000
+  idleSleepS: 5.0
+  image:
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 2000m
+      memory: 2048Mi
+  # One entry per active staged (conn, table) pair. The committer pod runs
+  # `python iceberg_committer.py --connection-id <id> --table <table>
+  # --namespace <ns>`. catalogConfig (optional JSON dest config) is forwarded
+  # to load_catalog when the catalog needs explicit credentials.
+  targets: []
+    # - enabled: true
+    #   connectionId: "conn-postgres-prod"
+    #   table: "customer_partner_relation"
+    #   namespace: "fusion"
+    #   catalogConfig: ""
+
+# ── Nessie (Iceberg REST catalog) ─────────────────────────────────────────────
+# v1.2.37 §1 + §8 item 1: Nessie persistence. The default in-memory version
+# store wipes the entire Iceberg catalog on every pod restart — a Priority-0
+# data-loss bug. The chart deploys Nessie with a persistent backend:
+#   * type=JDBC against an external Postgres (preferred, set jdbc.url/user/password)
+#   * type=ROCKSDB + a PVC (fallback when no external Postgres is available)
+# Production should point jdbc.url at a managed Postgres (RDS / Cloud SQL).
+# A PersistentVolumeClaim is always created so RocksDB mode (and any local
+# cache) survives restarts even if JDBC is not configured.
+nessie:
+  enabled: true
+  image:
+    repository: ghcr.io/projectnessie/nessie
+    # Pinned: the settings below were checked with this version.
+    tag: "0.92.1"
+    pullPolicy: IfNotPresent
+  # RocksDB belongs to one process, so keep 1 unless the backend is JDBC.
+  replicaCount: 1
+  service:
+    type: ClusterIP
+    apiPort: 19120
+    mgmtPort: 9000
+  # Backend type: "JDBC" (preferred) or "ROCKSDB" (fallback). When JDBC is
+  # selected, jdbc.url/user/password MUST be provided (either inline here or
+  # via an existing secret referenced by jdbc.existingSecret).
+  backend:
+    type: ROCKSDB      # or JDBC, with an external PostgreSQL
+    jdbc:
+      url: ""          # e.g. jdbc:postgresql://postgres:5432/nessie
+      driver: "org.postgresql.Driver"
+      user: ""
+      password: ""
+      existingSecret: ""   # secret keys: NESSIE_JDBC_URL, NESSIE_JDBC_USER, NESSIE_JDBC_PASSWORD
+  # Lets Nessie serve the Iceberg REST protocol, which lakeSink needs. Nessie writes table
+  # metadata itself, so it needs the bucket and a key for it.
+  catalog:
+    warehouse: ""           # a name, for example lake. Empty: no REST catalog
+    location: ""            # s3://bucket/path/
+    s3Endpoint: ""          # only for storage other than AWS
+    s3Region: us-east-1
+    s3PathStyle: true
+    s3SecretName: ""        # keys: S3_ACCESS_KEY, S3_SECRET_KEY
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes: ["ReadWriteOnce"]
+    size: 5Gi
+    mountPath: /var/lib/nessie
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 185
+    fsGroup: 185
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop: ["ALL"]
+
+# ── Redis ─────────────────────────────────────────────────────────────────────
+# Holds changes that are not in the destination yet, so it writes to disk and never evicts.
+redis:
+  enabled: true
+  image:
+    repository: redis
+    tag: "7.2-alpine"
+    pullPolicy: IfNotPresent
+  password: ""             # REQUIRED with redis.enabled, letters and digits only
+  # TLS to Redis, with a certificate of your own. secretName holds ca.crt and, for a Redis that asks
+  # for client certificates, tls.crt and tls.key; it is mounted in every pod that uses Redis. With
+  # global.redisUrl, write rediss://...?ssl_ca_certs=/etc/redis-tls/ca.crt (and ssl_certfile,
+  # ssl_keyfile) yourself. With the Redis of this chart, serverSecretName holds server.crt and
+  # server.key for the name <release>-redis-master.<namespace>.svc.cluster.local.
+  tls:
+    secretName: ""
+    serverSecretName: ""
+  maxmemory: 2gb           # keep below the memory limit: rewriting the log needs room
+  storage: 10Gi
+  storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 3Gi
+
+# ── Monitoring ────────────────────────────────────────────────────────────────
+monitoring:
+  # ServiceMonitor for Prometheus Operator
+  serviceMonitor:
+    enabled: false   # needs the Prometheus Operator
+    interval: 15s
+    scrapeTimeout: 10s
+  # Grafana dashboard ConfigMaps
+  grafanaDashboards:
+    enabled: true
+
+# ── Network rules ─────────────────────────────────────────────────────────────
+# One rule per part: only what needs a part may open a connection to it. Needs a network plugin that
+# enforces NetworkPolicy. Peers are written as in a NetworkPolicy "from".
+networkPolicy:
+  enabled: true
+  publicFrom:            # console, webhooks and gateways; the control plane too when it has an ingress
+    - namespaceSelector: {}          # or a LoadBalancer or NodePort Service. Narrow it to your ingress
+    - ipBlock: {cidr: 0.0.0.0/0}     # controller where you can
+    - ipBlock: {cidr: "::/0"}
+  monitoringFrom:        # where Prometheus runs
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  extraFrom:
+    controlPlane: []     # other callers of the API inside the cluster
+    nessie: []           # other engines that use the same catalog, for example your Spark
+    redis: []
+
+# ── Pod Security ──────────────────────────────────────────────────────────────
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# ── Capture worker (Rust) ─────────────────────────────────────────────────────
+# Reads the change logs of the sources. One process per installation: it keeps its positions on
+# its own disk.
+captureWorker:
+  enabled: true
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-worker-rust
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+  # Event format 2 keeps passwords out of Redis and is needed for MySQL, PostgreSQL, privacy
+  # proofs and truncates. When upgrading an old installation, first deploy lakeSink and
+  # transformWorker with eventFormat 1, then switch to 2.
+  eventFormat: 2
+  sources:
+    mongodb: true
+    mysql: true
+    postgres: true
+  mongoMode: oplog          # or change_stream
+  snapshotThreads: 3
+  snapshotMaxStreamTasks: 1000
+  streamMaxBacklog: 5000
+  streamMaxRedisMemPct: 60
+  # Set hostPath to keep the disk of an older installation. Otherwise a volume is claimed.
+  hostPath: ""
+  storage: 5Gi
+  storageClass: ""
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+# ── Lake sink (Go) ────────────────────────────────────────────────────────────
+# Writes to Iceberg. One process only: two would write the same rows.
+lakeSink:
+  enabled: true
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-sink
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+  # Only for connections whose destination does not name its own catalog and storage.
+  catalogUri: ""            # default: the Nessie of this chart
+  s3SecretName: ""          # keys: S3_ENDPOINT, S3_REGION, S3_ACCESS_KEY, S3_SECRET_KEY
+  # Folders (s3://bucket/folder) for the keys or the identity above. Empty: what our own catalog names.
+  locations: []
+  # Destinations without keys may use the pod's cloud identity. Everybody who may add a destination can
+  # then write wherever that identity can, so only for an installation with one customer.
+  ownIdentity: false
+  s3Compat: "1"
+  batchEvents: "60000"
+  prepWorkers: "8"
+  buckets: "16"
+  duckdbThreads: "1"
+  duckdbMemory: "512MB"
+  stepTimeoutS: "60"        # keep well below 150
+  oneStepMb: "256"          # what may wait in memory when several tables change in one step
+  goMemLimit: "7GiB"
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+
+# ── Platform services: lakeops and policyd (one image) ────────────────────────
+platform:
+  image:
+    repository: ghcr.io/dcraft-labs/fusion-cdc-platform
+    tag: 2.0.0-alpha.6
+    pullPolicy: IfNotPresent
+
+# Table upkeep, erasure and proof. Also starts the upkeep schedule. Destinations without own storage
+# keys use lakeSink.s3SecretName, as the lake sink does.
+lakeops:
+  enabled: true
+  replicaCount: 1
+  parallel: "2"
+  proofTimeLimit: 2h
+  goMemLimit: "3500MiB"
+  extraEnv: []
+  scratch: 20Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "4"
+      memory: 4Gi
+
+# Reads and writes the systems in control-plane/app/connectors. Always one reader and one writer.
+connect:
+  enabled: true
+  # Sign-in to cloud storage as the connect service itself. Everybody who may add a source can then
+  # read whatever that identity can read, so only for an installation with one customer.
+  ownIdentity: false
+  allowedInternalHosts: []  # names of internal systems that REST and app sources may reach
+  batchRows: "5000"
+  batchWaitMs: "1000"
+  goMemLimit: "1700MiB"
+  extraEnv: []
+  scratch: 10Gi
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+# Answers the gateways: cost, access and residency rules. One policyd serves one customer.
+policyd:
+  enabled: true
+  replicaCount: 2
+  bankId: ""                # empty: the installation has no separate customers
+  # Encrypt what goes to policyd: tokens, prompts and results. secretName holds tls.crt, tls.key and
+  # ca.crt for the name <fullname>-policyd. The control plane and the two gateways then use it; the SQL
+  # gateway still asks on the port without encryption.
+  tls:
+    secretName: ""
+  mcpLakeServers: lake
+  # Opens columns that are stored encrypted, for approved readers. They use this address instead of the SQL
+  # gateway's, with the extra credential dcraft.reader=<their token>. Port 8186 of <fullname>-policyd.
+  sealedReader:
+    enabled: false
+    target: ""              # empty: the SQL gateway of this chart
+    ingress:
+      host: ""              # empty: no ingress
+      className: nginx
+      tlsSecret: ""
+      annotations: {}
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+# ── Gateways ─────────────────────────────────────────────────────────────────
+# Cost, access and region rules can stop a query or a tool call only when it comes through these.
+# Off by default, because they need your sign-in service and a read-only key for the lake.
+# Secrets they need: controlPlane.secrets (lakeReadAccessKey and the ones below it).
+gateways:
+  oidc:
+    issuer: ""
+    jwksUrl: ""
+    audience: ""            # both gateways must accept the same one
+
+  # QueryFlux with Trino and DuckDB behind it. Clients connect with any Trino client.
+  sql:
+    enabled: false
+    publicUrl: ""           # https://sql.example.com
+    lake:
+      warehouse: ""         # name or address of the warehouse in the catalog
+      catalogUri: ""        # empty: the Nessie of this chart
+      s3Endpoint: ""        # https://s3.eu-west-1.amazonaws.com
+      s3Region: us-east-1
+    # Trino in other regions, one each. A query goes to the engine in the region of its tables once "Routing by
+    # region" is on in the console. Each needs the same catalog and must accept connections only from here.
+    regions: []             # - {name: in, url: https://trino.in.example.com, loginSecret: trino-in}  keys: username, password
+    ingress:
+      host: ""              # empty: no ingress
+      className: nginx
+      tlsSecret: ""
+      annotations: {}
+    # A second QueryFlux for clients that speak Snowflake's protocol. The queries run here on the lake, never on Snowflake.
+    snowflake:
+      enabled: false
+      publicUrl: ""         # https://snowflake.example.com
+      usersSecret: ""       # key: users, value: {"ana@example.com": "<at least 16 characters>"}
+      ingress:
+        host: ""            # empty: no ingress
+        className: nginx
+        tlsSecret: ""
+        annotations: {}
+    # Answers a query from an earlier result, or on DuckDB when that is cheaper. Both also need the switch in the
+    # console (Query cost, Reuse and move).
+    shortcuts:
+      enabled: false
+      reuseMemoryMb: "128"
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {cpu: "2", memory: 768Mi}
+    queryflux:
+      image: ghcr.io/lakeops-org/queryflux:v0.4.0-slim@sha256:2c299d0ec0e47e2137cc1fe25136b4e58121be95402541f2be42140acfef52a2
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {cpu: "2", memory: 1Gi}
+    trino:
+      image: trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534
+      resources:
+        requests: {cpu: 500m, memory: 2Gi}
+        limits: {cpu: "4", memory: 6Gi}
+    duckdb:                 # downloads four signed extensions when it starts
+      image: duckdb/duckdb:1.5.6@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb
+      resources:
+        requests: {cpu: 200m, memory: 512Mi}
+        limits: {cpu: "4", memory: 3Gi}
+
+  # agentgateway: the one address for AI agents (MCP). Its lake tools use the SQL gateway.
+  ai:
+    enabled: false
+    publicUrl: ""           # https://ai.example.com/mcp
+    ingress:
+      host: ""
+      className: nginx
+      tlsSecret: ""
+      annotations: {}
+    agentgateway:
+      image: cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+      replicaCount: 1
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 512Mi}
+    lakeMcp:
+      image:
+        repository: ghcr.io/dcraft-labs/fusion-cdc-lake-mcp
+        tag: 2.0.0-alpha.6
+        pullPolicy: IfNotPresent
+      replicaCount: 1
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: "1", memory: 256Mi}
+
+  # A second agentgateway in front of language models: it checks prompts and answers. One model.
+  models:
+    enabled: false
+    name: ""                # for example gpt-4.1
+    url: ""                 # the OpenAI-format address, for example https://api.openai.com/v1
+    replicaCount: 1
+    ingress:
+      host: ""
+      className: nginx
+      tlsSecret: ""
+      annotations: {}
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: "1", memory: 512Mi}
+
+  # AI search: documents in vector stores, only those the caller may see. For apps at /v1/search, for
+  # agents through the AI gateway above (when both are on) or at /mcp.
+  search:
+    enabled: false
+    logDays: "180"
+    replicaCount: 1
+    extraEnv: []
+    ingress:
+      host: ""              # empty: only inside the cluster
+      className: nginx
+      tlsSecret: ""
+      annotations: {}
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: "2", memory: 1Gi}
+
+# ── Topology Spread ───────────────────────────────────────────────────────────
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway

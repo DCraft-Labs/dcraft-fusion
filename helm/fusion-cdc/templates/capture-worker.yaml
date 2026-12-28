@@ -1,0 +1,133 @@
+{{- if .Values.captureWorker.enabled }}
+{{- $w := .Values.captureWorker }}
+{{- $types := splitList "," (include "fusion-cdc.captureTypes" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-capture-worker
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: capture-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # two workers would read the same change log
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: capture-worker
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: capture-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: "/metrics"
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      {{- if not $w.hostPath }}
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 2000 | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: capture-worker
+          image: {{ include "fusion-cdc.image" (dict "root" $ "image" $w.image) }}
+          imagePullPolicy: {{ $w.image.pullPolicy }}
+          env:
+            - name: WORKER_ID
+              value: {{ printf "%s-capture-worker" (include "fusion-cdc.fullname" .) | quote }}
+            - name: HTTP_PORT
+              value: "8081"
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" . | quote }}
+            - name: CDC_EVENT_FORMAT
+              value: {{ $w.eventFormat | quote }}
+            - name: CDC_E2E_CHECKPOINT
+              value: "1"
+            - name: LAKE_STREAM_PREFIX
+              value: "fusion:sink:stream:"
+            - name: LAKE_ACTIVE_SET
+              value: "fusion:sink:active_connections"
+            - name: MONGO_CDC_MODE
+              value: {{ $w.mongoMode | quote }}
+            - name: POSTGRES_CDC
+              value: {{ ternary "1" "0" (has "postgres" $types) | quote }}
+            {{- range $type, $prefix := dict "mongodb" "MONGO" "mysql" "MYSQL" "postgres" "POSTGRES" }}
+            {{- if has $type $types }}
+            - name: {{ $prefix }}_SNAPSHOT
+              value: "1"
+            - name: {{ $prefix }}_SNAPSHOT_THREADS
+              value: {{ $w.snapshotThreads | quote }}
+            - name: {{ $prefix }}_SNAPSHOT_MAX_STREAM_TASKS
+              value: {{ $w.snapshotMaxStreamTasks | quote }}
+            {{- end }}
+            {{- end }}
+            - name: STREAM_MAX_BACKLOG
+              value: {{ $w.streamMaxBacklog | quote }}
+            - name: STREAM_MAX_REDIS_MEM_PCT
+              value: {{ $w.streamMaxRedisMemPct | quote }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $ "lake" false) | nindent 12 }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "REDIS_URL" "WORKER_TOKEN=WORKER_SHARED_SECRET")) | nindent 12 }}
+            {{- with $w.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/cdc
+            - name: tmp
+              mountPath: /tmp
+            {{- include "fusion-cdc.redisTLSMount" . | nindent 12 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "fusion-cdc.redisTLSVolume" . | nindent 8 }}
+        - name: state
+          {{- if $w.hostPath }}
+          hostPath:
+            path: {{ $w.hostPath | quote }}
+            type: DirectoryOrCreate
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ include "fusion-cdc.fullname" . }}-capture-state
+          {{- end }}
+{{- if not $w.hostPath }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-capture-state
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep   # holds the positions in the change logs
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $w.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $w.storage }}
+{{- end }}
+{{- end }}

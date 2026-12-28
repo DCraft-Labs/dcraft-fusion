@@ -1,0 +1,188 @@
+{{- if .Values.nessie.enabled }}
+# v1.2.37 §1 + §8 item 1: Nessie catalog with a persistent backend.
+# Default in-memory version store wipes the entire Iceberg catalog on every
+# pod restart — a Priority-0 data-loss bug. This template deploys Nessie
+# with either a JDBC backend (preferred — point at a managed Postgres) or a
+# RocksDB + PVC fallback, plus a PVC that survives pod restarts either way.
+{{- if and (eq .Values.nessie.backend.type "JDBC") (not .Values.nessie.backend.jdbc.existingSecret) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-nessie-jdbc
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  password: {{ required "nessie.backend.jdbc.password is required, or name jdbc.existingSecret" .Values.nessie.backend.jdbc.password | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-nessie
+  labels:
+    app.kubernetes.io/name: nessie
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  accessModes:
+    {{- range .Values.nessie.persistence.accessModes }}
+    - {{ . | quote }}
+    {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.nessie.persistence.size | quote }}
+  {{- with .Values.nessie.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-nessie
+  labels:
+    app.kubernetes.io/name: nessie
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.nessie.replicaCount }}
+  strategy:
+    type: Recreate   # the old process must let go of the database first
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nessie
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nessie
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: nessie
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.nessie.podSecurityContext }}
+      securityContext: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: nessie
+          image: "{{ .Values.nessie.image.repository }}:{{ .Values.nessie.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.nessie.image.pullPolicy }}
+          ports:
+            - name: api
+              containerPort: {{ .Values.nessie.service.apiPort }}
+            - name: mgmt
+              containerPort: {{ .Values.nessie.service.mgmtPort }}
+          env:
+            - name: QUARKUS_HTTP_PORT
+              value: {{ .Values.nessie.service.apiPort | quote }}
+            - name: NESSIE_VERSION_STORE_TYPE
+              value: {{ .Values.nessie.backend.type | quote }}
+            {{- if eq .Values.nessie.backend.type "JDBC" }}
+            {{- if .Values.nessie.backend.jdbc.existingSecret }}
+            - name: QUARKUS_DATASOURCE_JDBC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.nessie.backend.jdbc.existingSecret }}
+                  key: NESSIE_JDBC_URL
+            - name: QUARKUS_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.nessie.backend.jdbc.existingSecret }}
+                  key: NESSIE_JDBC_USER
+            - name: QUARKUS_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.nessie.backend.jdbc.existingSecret }}
+                  key: NESSIE_JDBC_PASSWORD
+            {{- else }}
+            - name: QUARKUS_DATASOURCE_JDBC_URL
+              value: {{ .Values.nessie.backend.jdbc.url | quote }}
+            - name: QUARKUS_DATASOURCE_JDBC_DRIVER
+              value: {{ .Values.nessie.backend.jdbc.driver | quote }}
+            - name: QUARKUS_DATASOURCE_USERNAME
+              value: {{ .Values.nessie.backend.jdbc.user | quote }}
+            - name: QUARKUS_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fusion-cdc.fullname" . }}-nessie-jdbc
+                  key: password
+            {{- end }}
+            {{- else if eq .Values.nessie.backend.type "ROCKSDB" }}
+            - name: NESSIE_VERSION_STORE_PERSIST_ROCKS_DATABASE_PATH
+              value: "{{ .Values.nessie.persistence.mountPath }}/rocksdb"
+            {{- end }}
+            {{- with .Values.nessie.catalog }}
+            {{- if .warehouse }}
+            - name: NESSIE_CATALOG_DEFAULT_WAREHOUSE
+              value: {{ .warehouse | quote }}
+            - name: NESSIE_CATALOG_WAREHOUSES_{{ .warehouse | upper | replace "-" "_" }}_LOCATION
+              value: {{ required "nessie.catalog.location is required with nessie.catalog.warehouse" .location | quote }}
+            {{- with .s3Endpoint }}
+            - name: NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_REGION
+              value: {{ .s3Region | quote }}
+            - name: NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_PATH_STYLE_ACCESS
+              value: {{ .s3PathStyle | quote }}
+            {{- $secret := required "nessie.catalog.s3SecretName is required with nessie.catalog.warehouse" .s3SecretName }}
+            - name: NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_ACCESS_KEY_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: S3_ACCESS_KEY
+            - name: NESSIE_CATALOG_SERVICE_S3_DEFAULT_OPTIONS_ACCESS_KEY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: S3_SECRET_KEY
+            {{- end }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /api/v1/config
+              port: api
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /api/v1/config
+              port: api
+            periodSeconds: 5
+          {{- with .Values.nessie.containerSecurityContext }}
+          securityContext: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: nessie-data
+              mountPath: {{ .Values.nessie.persistence.mountPath }}
+          {{- with .Values.nessie.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: nessie-data
+          {{- if .Values.nessie.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "fusion-cdc.fullname" . }}-nessie
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-nessie
+  labels:
+    app.kubernetes.io/name: nessie
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  type: {{ .Values.nessie.service.type }}
+  selector:
+    app.kubernetes.io/name: nessie
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: api
+      port: {{ .Values.nessie.service.apiPort }}
+      targetPort: api
+    - name: mgmt
+      port: {{ .Values.nessie.service.mgmtPort }}
+      targetPort: mgmt
+{{- end }}

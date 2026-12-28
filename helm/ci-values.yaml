@@ -1,0 +1,18 @@
+# Made-up values, only for the check on GitHub. Everything that can be switched on is on.
+global: {databaseUrl: "postgresql://u:p@h/db"}
+redis: {password: p, tls: {secretName: redis-client, serverSecretName: redis-server}}
+policyd: {tls: {secretName: policyd-tls}, sealedReader: {enabled: true, target: "https://trino.x", ingress: {host: reader.x, tlsSecret: t}}}
+controlPlane:
+  oidc: {issuer: "https://idp", clientId: console, jwksUri: "https://idp/jwks", algorithms: RS256}
+  secrets: {jwtSecretKey: a, encryptionKey: b, workerSharedSecret: c, personHashKey: "h0123456789012345678901234567890123", policydToken: 0123456789abcdef0, lakeReadAccessKey: k, lakeReadSecretKey: s, queryfluxAdminPassword: 0123456789abcdef1, duckdbPassword: 0123456789abcdef2, lakeMcpToken: t, modelApiKey: m}
+gateways:
+  oidc: {issuer: "http://idp", jwksUrl: "http://idp/jwks", audience: aud}
+  sql: {enabled: true, publicUrl: "https://sql.x", lake: {warehouse: w, s3Endpoint: "http://minio:9000"}, ingress: {host: sql.x, tlsSecret: t}, snowflake: {enabled: true, publicUrl: "https://snow.x", usersSecret: snow, ingress: {host: snow.x, tlsSecret: t}}, shortcuts: {enabled: true}}
+  search: {enabled: true, ingress: {host: search.x, tlsSecret: t}}
+  ai: {enabled: true, publicUrl: "https://ai.x/mcp", ingress: {host: ai.x, tlsSecret: t}}
+  models: {enabled: true, name: m, url: "https://models.x/v1", ingress: {host: models.x, tlsSecret: t}}
+cdcWorkers: {mongodb: {enabled: false}}
+nessie: {backend: {type: JDBC, jdbc: {url: "jdbc:postgresql://h/nessie", user: u, password: p}}, catalog: {warehouse: w, location: "s3://b/w/", s3SecretName: s3}}
+lakeSink: {s3SecretName: s3}
+committer: {enabled: true, targets: [{enabled: true, connectionId: c1, table: t1, namespace: n}]}
+monitoring: {serviceMonitor: {enabled: true}}

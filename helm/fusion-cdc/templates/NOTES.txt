@@ -1,0 +1,26 @@
+{{ .Release.Name }} is installed in {{ .Release.Namespace }}. The control plane prepares its database when it starts.
+
+Open the console:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "fusion-cdc.fullname" . }}-frontend 8080:80
+  http://localhost:8080
+{{- if not .Values.controlPlane.secrets.secretName }}{{ if not .Values.controlPlane.admin.password }}
+
+No administrator password was given. On a new installation nobody can sign in until you set
+controlPlane.admin.password and upgrade.
+{{- end }}{{ end }}
+
+Health:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ .Release.Name }}-control-plane-svc 8000:8000
+  curl http://localhost:8000/api/v1/monitoring/health
+{{- if .Values.captureWorker.enabled }}
+
+Capture reads: {{ include "fusion-cdc.captureTypes" . }} (event format {{ .Values.captureWorker.eventFormat }})
+{{- end }}
+{{- if not .Values.gateways.sql.enabled }}
+
+Cost, access and region rules only REPORT now. To let them stop queries, switch on gateways.sql
+(and gateways.ai for AI agents) and close every other way to the engines.
+{{- else if not .Values.gateways.ai.enabled }}
+
+SQL goes through the gateway. AI agents are not covered: switch on gateways.ai.
+{{- end }}

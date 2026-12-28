@@ -1,0 +1,121 @@
+{{- /* Between QueryFlux and Trino: answers from earlier results or from DuckDB. At any doubt Trino answers. */}}
+{{- if and .Values.gateways.sql.enabled .Values.gateways.sql.shortcuts.enabled }}
+{{- $g := .Values.gateways.sql }}
+{{- $name := include "fusion-cdc.fullname" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-shortcuts-translator
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+data:
+  same_on_duckdb.py: |
+    {{- .Files.Get "files/queryflux/same_on_duckdb.py" | nindent 4 }}
+{{- range $part := list "shortcuts" "shortcuts-translator" }}
+{{- $main := eq $part "shortcuts" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $part }}
+spec:
+  replicas: 1 # results are kept in the memory of one copy
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $part }}
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $part }}
+      {{- if not $main }}
+      annotations:
+        checksum/gateway: {{ $.Files.Get "files/queryflux/same_on_duckdb.py" | sha256sum }}
+      {{- end }}
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with $.Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" ($main | ternary 65532 1000) | nindent 8 }}
+      containers:
+        - name: {{ $part }}
+          {{- if $main }}
+          image: {{ include "fusion-cdc.image" (dict "root" $ "image" $.Values.platform.image) }}
+          imagePullPolicy: {{ $.Values.platform.image.pullPolicy }}
+          command: ["/usr/local/bin/shortcuts"]
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: TRINO_URL
+              value: http://{{ $name }}-trino:8080
+            - name: DUCKDB_URL
+              value: http://{{ $name }}-duckdb:4321
+            - name: TRANSLATOR_URL
+              value: http://{{ $name }}-shortcuts-translator:8090
+            - name: POLICYD_URL
+              value: http://{{ $name }}-policyd:8181
+            - name: ICEBERG_REST_URI
+              value: {{ $g.lake.catalogUri | default (printf "http://%s:%v/iceberg/" (include "fusion-cdc.nessieHost" $) $.Values.nessie.service.apiPort) | quote }}
+            - name: ICEBERG_WAREHOUSE
+              value: {{ $g.lake.warehouse | quote }}
+            - name: REUSE_MEMORY_MB
+              value: {{ $g.shortcuts.reuseMemoryMb | quote }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "POLICYD_TOKEN" "DUCKDB_PASSWORD")) | nindent 12 }}
+          {{- else }}
+          image: {{ $g.queryflux.image | quote }}
+          command: ["/opt/venv/bin/python3", "/gateway/same_on_duckdb.py"]
+          volumeMounts:
+            - name: gateway
+              mountPath: /gateway
+              readOnly: true
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $main | ternary 8080 8090 }}
+          readinessProbe:
+            {{- if $main }}
+            httpGet: {path: /healthz, port: http}
+            {{- else }}
+            tcpSocket: {port: http}
+            {{- end }}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml ($main | ternary $g.shortcuts.resources (dict "requests" (dict "cpu" "50m" "memory" "96Mi") "limits" (dict "cpu" "1" "memory" "256Mi"))) | nindent 12 }}
+      {{- if not $main }}
+      volumes:
+        - name: gateway
+          configMap:
+            name: {{ $name }}-shortcuts-translator
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $part }}
+  ports:
+    - name: http
+      port: {{ $main | ternary 8080 8090 }}
+      targetPort: http
+{{- end }}
+{{- end }}

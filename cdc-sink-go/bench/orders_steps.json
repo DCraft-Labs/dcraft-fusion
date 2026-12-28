@@ -1,0 +1,8 @@
+[
+ {"type":"string_op","column":"status","op":"upper"},
+ {"type":"expression","expression":"totals.subtotal + totals.tax","output_column":"total_calc","output_type":"double"},
+ {"type":"date_op","column":"created_at","operation":"year"},
+ {"type":"date_op","column":"created_at","operation":"date_format","extra":{"format":"%Y-%m"},"output_column":"ym"},
+ {"type":"mask","column":"order_number","strategy":"hash","output_column":"order_hash"},
+ {"type":"expression","expression":"upper(customer.name)","output_column":"cust_name_up"}
+]

@@ -1,0 +1,21 @@
+apiVersion: v2
+name: fusion-cdc
+description: >
+  Fusion CDC Engine - Multi-tenant Change Data Capture platform.
+  Deploys the control plane, console, capture worker, lake sink, transform worker, upkeep and
+  policy services, Nessie and Redis.
+type: application
+version: 2.0.0-alpha.6
+appVersion: "2.0.0-alpha.6"
+keywords:
+  - cdc
+  - change-data-capture
+  - iceberg
+  - streaming
+  - multi-tenant
+home: https://dcraftfusion.io
+sources:
+  - https://github.com/fusion/cdc-engine-v2
+maintainers:
+  - name: DCraft Fusion Platform Team
+    email: platform@dcraftfusion.io

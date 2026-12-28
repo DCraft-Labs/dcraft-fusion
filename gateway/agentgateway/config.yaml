@@ -1,0 +1,65 @@
+# agentgateway 1.8.1. Values that start with a dollar sign come from the environment.
+config:
+  adminAddr: "127.0.0.1:15000" # the admin page can show and change this file, so keep it local
+
+gateways:
+  default:
+    port: 3000
+
+mcp:
+  gateways: default
+  statefulMode: stateless # no server push, which our policy hook would never see
+  prefixMode: always      # tools are always named server_tool
+  failureMode: failClosed
+  targets:
+  - name: lake
+    mcp:
+      host: http://lake-mcp:8183/mcp
+    policies:
+      backendAuth:
+        passthrough: {}   # QueryFlux checks the caller's own token again
+        credentials:
+        - location: {header: {name: x-gateway-token}}
+          key: "$LAKE_MCP_TOKEN"
+
+  policies:
+    mcpAuthentication:
+      mode: strict        # the default would let calls without a token in
+      issuer: "$OIDC_ISSUER"
+      audiences: ["$OIDC_AUDIENCE"]
+      jwks:
+        url: "$OIDC_JWKS_URL"
+      jwtValidationOptions:
+        requiredClaims: [exp, iss, aud, sub]
+      resourceMetadata:
+        resource: "$MCP_PUBLIC_URL"
+        bearerMethodsSupported: [header]
+
+    mcpGuardrails:
+      processors:
+      - kind: remote
+        host: policyd:8182
+        failureMode: failClosed # policyd away means nobody gets in
+        methods:
+          "*": full
+          # The gateway cannot ask before these three, so it asks before the answer goes out.
+          "resources/subscribe": response
+          "resources/unsubscribe": response
+          "completion/complete": response
+        # An empty list would forward every header, the token included.
+        requestHeaders:
+          allowed: [mcp-protocol-version]
+        # Who is calling. jwt holds only claims of a token the gateway has verified.
+        # A claim the token does not have is left out.
+        metadata:
+          sub: jwt.sub
+          act: jwt.act
+          azp: jwt.azp
+          client_id: jwt.client_id
+          email: jwt.email
+          email_verified: jwt.email_verified
+          granted: mcpGuardrails.granted # what policyd allowed before the call
+        policies:
+          backendAuth:
+            key:
+              value: "$POLICYD_TOKEN"

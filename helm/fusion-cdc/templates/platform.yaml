@@ -1,0 +1,232 @@
+{{- $image := include "fusion-cdc.image" (dict "root" $ "image" .Values.platform.image) }}
+{{- if .Values.lakeops.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-lakeops
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lakeops
+spec:
+  replicas: {{ .Values.lakeops.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: lakeops
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: lakeops
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 65532 | nindent 8 }}
+      containers:
+        - name: lakeops
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.platform.image.pullPolicy }}
+          command: ["/usr/local/bin/lakeops"]
+          {{- with .Values.lakeSink.s3SecretName }}
+          envFrom:
+            - secretRef:
+                name: {{ . | quote }}
+          {{- end }}
+          env:
+            - name: SINK_S3_COMPAT
+              value: {{ .Values.lakeSink.s3Compat | quote }}
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" . | quote }}
+            {{- include "fusion-cdc.addressEnv" (dict "root" $) | nindent 12 }}
+            - name: LAKE_LOCATION
+              value: {{ join "," .Values.lakeSink.locations | quote }}
+            - name: LAKEOPS_LISTEN
+              value: ":8187"
+            - name: LAKEOPS_PARALLEL
+              value: {{ .Values.lakeops.parallel | quote }}
+            - name: PROOF_TIME_LIMIT
+              value: {{ .Values.lakeops.proofTimeLimit | quote }}
+            - name: GOMEMLIMIT
+              value: {{ .Values.lakeops.goMemLimit | quote }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "WORKER_SHARED_SECRET" "PERSON_HASH_KEY")) | nindent 12 }}
+            {{- with .Values.lakeops.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8187
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.lakeops.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.lakeops.scratch }}
+---
+# The control plane reads copies in our own storage here, for the table checks. It has no storage keys itself.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-lakeops
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: lakeops
+  ports:
+    - name: http
+      port: 8187
+      targetPort: http
+{{- end }}
+{{- if .Values.policyd.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-policyd
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: policyd
+spec:
+  replicas: {{ .Values.policyd.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: policyd
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: policyd
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 65532 | nindent 8 }}
+      containers:
+        - name: policyd
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.platform.image.pullPolicy }}
+          command: ["/usr/local/bin/policyd"]
+          env:
+            - name: LISTEN_ADDR
+              value: ":8181"
+            {{- if .Values.policyd.tls.secretName }}
+            # The same routes and the tool check again, encrypted. Renewed files are read without a restart.
+            - name: POLICYD_TLS_ADDR
+              value: ":8443"
+            - name: POLICYD_TLS_CERT
+              value: /etc/policyd-tls/tls.crt
+            - name: POLICYD_TLS_KEY
+              value: /etc/policyd-tls/tls.key
+            - name: AGENTGATEWAY_TLS_CERT
+              value: /etc/policyd-tls/tls.crt
+            - name: AGENTGATEWAY_TLS_KEY
+              value: /etc/policyd-tls/tls.key
+            {{- end }}
+            - name: CONTROL_PLANE_URL
+              value: {{ include "fusion-cdc.controlPlaneURL" . | quote }}
+            - name: BANK_ID
+              value: {{ .Values.policyd.bankId | quote }}
+            - name: MCP_LAKE_SERVERS
+              value: {{ .Values.policyd.mcpLakeServers | quote }}
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "WORKER_SHARED_SECRET" "POLICYD_TOKEN")) | nindent 12 }}
+            {{- with .Values.policyd.sealedReader }}
+            {{- if .enabled }}
+            - name: SEALED_READER_LISTEN
+              value: ":8186"
+            - name: SEALED_READER_TARGET
+              {{- if and (not .target) (not $.Values.gateways.sql.enabled) }}{{ fail "policyd.sealedReader.target is required when gateways.sql is off" }}{{ end }}
+              value: {{ .target | default (printf "http://%s-queryflux:8080" (include "fusion-cdc.fullname" $)) | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.policyd.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8181
+            - name: mcp-guard
+              containerPort: 8182
+            {{- if .Values.policyd.sealedReader.enabled }}
+            - name: sealed-reader
+              containerPort: 8186
+            {{- end }}
+            {{- if .Values.policyd.tls.secretName }}
+            - name: https
+              containerPort: 8443
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.policyd.resources | nindent 12 }}
+          {{- with .Values.policyd.tls.secretName }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/policyd-tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 0440
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fusion-cdc.fullname" . }}-policyd
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: policyd
+  ports:
+    - name: http
+      port: 8181
+      targetPort: http
+    - name: grpc-mcp-guard
+      port: 8182
+      targetPort: mcp-guard
+    {{- if .Values.policyd.sealedReader.enabled }}
+    - name: sealed-reader
+      port: 8186
+      targetPort: sealed-reader
+    {{- end }}
+    {{- if .Values.policyd.tls.secretName }}
+    - name: https
+      port: 8443
+      targetPort: https
+    {{- end }}
+{{- end }}

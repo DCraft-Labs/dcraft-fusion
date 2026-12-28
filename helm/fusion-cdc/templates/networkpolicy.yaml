@@ -1,0 +1,79 @@
+{{- /*
+Who may open a connection to whom. Every part has its rule; a part without "from" takes no
+connection at all. Only incoming connections are limited: sources, destinations and sign-in services
+are outside. It works only when the cluster's network plugin enforces NetworkPolicy.
+The engines behind the SQL gateway are in gateway-network.yaml.
+*/}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $v := .Values }}
+{{- $np := .Values.networkPolicy }}
+{{- $name := include "fusion-cdc.fullname" . }}
+{{- $redisUsers := list "control-plane" "capture-worker" "cdc-worker" "connect-read" "connect-write" "lake-sink" "transform-worker" "iceberg-committer" }}
+{{- $public := $np.publicFrom }}
+{{- $monitoring := $np.monitoringFrom }}
+{{- $rules := dict
+  "control-plane" (list (dict "from" (list "frontend" "capture-worker" "cdc-worker" "connect-read" "connect-write" "lake-sink" "transform-worker" "iceberg-committer" "lakeops" "policyd" "search") "peers" (concat (ternary $public list (or $v.controlPlane.ingress.enabled (ne $v.controlPlane.service.type "ClusterIP"))) $np.extraFrom.controlPlane) "ports" (list $v.controlPlane.service.port)) (dict "peers" $monitoring "ports" (list $v.controlPlane.service.port)))
+  "frontend" (list (dict "peers" $public "ports" (list 8080)))
+  "capture-worker" (list (dict "peers" $monitoring "from" (list "control-plane") "ports" (list 8081)))
+  "cdc-worker" (list (dict "peers" $monitoring "ports" (list $v.cdcWorkers.metricsPort)))
+  "iceberg-committer" (list (dict "peers" $monitoring "ports" (list $v.committer.metricsPort)))
+  "lake-sink" (list)
+  "transform-worker" (list)
+  "lakeops" (list (dict "from" (list "control-plane") "ports" (list 8187)))
+  "connect-write" (list)
+  "connect-read" (list (dict "from" (list "control-plane") "ports" (list 8183)) (dict "peers" $public "ports" (list 8184)))
+  "redis" (list (dict "from" $redisUsers "peers" $np.extraFrom.redis "ports" (list 6379)))
+  "nessie" (list (dict "from" (list "control-plane" "lake-sink" "lakeops" "connect-read" "connect-write" "transform-worker" "iceberg-committer" "queryflux" "queryflux-snowflake" "shortcuts" "trino" "duckdb") "peers" $np.extraFrom.nessie "ports" (list $v.nessie.service.apiPort)) (dict "peers" $monitoring "ports" (list $v.nessie.service.mgmtPort)))
+  "policyd" (list (dict "from" (list "control-plane" "queryflux" "queryflux-snowflake" "shortcuts" "search" "model-gateway") "ports" (ternary (list 8181 8443) (list 8181) (ne $v.policyd.tls.secretName ""))) (dict "from" (list "agentgateway") "ports" (list 8182)) (dict "peers" (ternary $public list $v.policyd.sealedReader.enabled) "ports" (list 8186)))
+  "search" (list (dict "from" (list "agentgateway" "control-plane") "peers" (ternary $public list (ne $v.gateways.search.ingress.host "")) "ports" (list 8185)))
+  "agentgateway" (list (dict "peers" $public "ports" (list 3000)))
+  "model-gateway" (list (dict "peers" $public "ports" (list 3000)))
+}}
+{{- $on := dict
+  "control-plane" $v.controlPlane.enabled "frontend" $v.frontend.enabled "capture-worker" $v.captureWorker.enabled
+  "cdc-worker" (or $v.cdcWorkers.postgres.enabled $v.cdcWorkers.mysql.enabled $v.cdcWorkers.mongodb.enabled)
+  "iceberg-committer" (and $v.controlPlane.enabled (or $v.committer.enabled $v.controlPlane.committerAutoProvision))
+  "lake-sink" $v.lakeSink.enabled "transform-worker" $v.transformWorker.enabled "lakeops" $v.lakeops.enabled
+  "connect-write" $v.connect.enabled "connect-read" $v.connect.enabled "redis" $v.redis.enabled "nessie" $v.nessie.enabled
+  "policyd" $v.policyd.enabled "search" $v.gateways.search.enabled
+  "agentgateway" $v.gateways.ai.enabled "model-gateway" $v.gateways.models.enabled }}
+{{- range $part, $list := $rules }}
+{{- if index $on $part }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-{{ $part }}
+  labels:
+    {{- include "fusion-cdc.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: {{ $part }}
+      {{- if ne $part "iceberg-committer" }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      {{- end }}
+  policyTypes: ["Ingress"]
+  {{- $ingress := list }}
+  {{- range $rule := $list }}
+  {{- $from := list }}
+  {{- range $other := ($rule.from | default list) }}
+  {{- $labels := dict "app.kubernetes.io/component" $other }}
+  {{- /* The committers the control plane creates carry no instance label. */}}
+  {{- if ne $other "iceberg-committer" }}{{ $_ := set $labels "app.kubernetes.io/instance" $.Release.Name }}{{ end }}
+  {{- $from = append $from (dict "podSelector" (dict "matchLabels" $labels)) }}
+  {{- end }}
+  {{- $from = concat $from ($rule.peers | default list) }}
+  {{- /* An empty "from" would mean everybody, so a rule without anyone is left out. */}}
+  {{- if $from }}
+  {{- $ports := list }}
+  {{- range $rule.ports }}{{ $ports = append $ports (dict "port" (int .)) }}{{ end }}
+  {{- $ingress = append $ingress (dict "from" $from "ports" $ports) }}
+  {{- end }}
+  {{- end }}
+  ingress: {{- if not $ingress }} []{{ else }}
+    {{- toYaml $ingress | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

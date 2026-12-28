@@ -1,0 +1,33 @@
+[package]
+name = "cdc_worker_rust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+itoa = "1"
+rustc-hash = "2"
+chrono = "0.4.45"
+env_logger = "0.11.11"
+hex = "0.4.3"
+log = "0.4.34"
+mysql = { version = "28.0.0", features = ["binlog", "rustls-tls-ring"] }
+mysql_common = { version = "0.37.3", features = ["binlog"] }
+mysql_cdc = "0.2.1"
+mongodb = { version = "3", features = ["sync"] }
+base64 = "0.22"
+encoding_rs = "0.8"
+flate2 = "1"
+redis = { version = "1.6.0", features = ["tls-rustls-webpki-roots"] }
+postgres-protocol = "0.6.13"
+bytes = "1"
+fallible-iterator = "0.2"
+socket2 = "0.6"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+webpki-roots = "1"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+sha2 = "0.11.0"
+tiny_http = "0.12.0"
+ureq = { version = "2", features = ["json"] }

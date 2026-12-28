@@ -1,0 +1,26 @@
+x-google-marketplace:
+  schemaVersion: v2
+  applicationApiVersion: v1beta1
+  publishedVersion: "@version@"
+  publishedVersionMetadata:
+    releaseNote: Version @version@
+    recommended: true
+  images: {}
+properties:
+  name:
+    type: string
+    description: The release name that secret.sh was given
+    x-google-marketplace: {type: NAME}
+  namespace:
+    type: string
+    description: The namespace that secret.sh was given
+    x-google-marketplace: {type: NAMESPACE}
+  controlPlane.serviceAccount:
+    type: string
+    title: Account of the control plane
+    x-google-marketplace:
+      type: SERVICE_ACCOUNT
+      serviceAccount:
+        description: Starts and stops the parts that write to lakes, in its own namespace
+        roles: []
+required: [name, namespace, controlPlane.serviceAccount, controlPlane.secrets.secretName]

@@ -1,0 +1,29 @@
+# Changes to config.yaml for clients that speak Snowflake's protocol (render.py joins the two).
+# Queries run on Trino or DuckDB, never on Snowflake.
+queryflux:
+  externalAddress: "${GATEWAY_URL}"
+  frontends:
+    trinoHttp: {enabled: false, port: 8080}
+    # Sessions live in the memory of one copy: a load balancer must keep a client on its copy.
+    snowflakeHttp: {enabled: true, port: 8443, sessionAffinityAcknowledged: true}
+  persistence: {type: inMemory}
+  configReloadIntervalSecs: 0
+  adminApi:
+    port: 9000
+    username: "${QUERYFLUX_ADMIN_USER}"
+    password: "${QUERYFLUX_ADMIN_PASSWORD}"
+
+# These drivers sign in with a name and a password. QueryFlux 0.4.0 cannot take their tokens.
+auth:
+  provider: static
+  required: true
+  staticUsers:
+    users: SNOWFLAKE_USERS_HERE
+
+# The engine is chosen once, when a client signs in, by the name of the warehouse it asks for.
+# In a region of its own (SQL_REGIONS) that is trino-<region>, for example trino-eu.
+routers:
+  # regions: warehouses
+  - type: header
+    headerName: snowflake.warehouse
+    headerValueToGroup: {duckdb: duckdb, DUCKDB: duckdb, trino: trino, TRINO: trino}

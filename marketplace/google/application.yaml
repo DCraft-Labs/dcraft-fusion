@@ -1,0 +1,32 @@
+apiVersion: app.k8s.io/v1beta1
+kind: Application
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+  annotations:
+    marketplace.cloud.google.com/deploy-info: '{"partner_id": "@partner_id@", "product_id": "@product_id@", "partner_name": "@partner_name@"}'
+spec:
+  descriptor:
+    type: DCraft Fusion
+    version: "@version@"
+    description: Copies changes of databases and applications to a lake, and guards the data there.
+    notes: |-
+      Open the console:
+        kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "fusion-cdc.fullname" . }}-frontend 8080:80
+        http://localhost:8080
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}
+  addOwnerRef: true
+  componentKinds:
+    - {group: "", kind: ConfigMap}
+    - {group: "", kind: PersistentVolumeClaim}
+    - {group: "", kind: Service}
+    - {group: apps, kind: Deployment}
+    - {group: apps, kind: StatefulSet}
+    - {group: autoscaling, kind: HorizontalPodAutoscaler}
+    - {group: networking.k8s.io, kind: Ingress}
+    - {group: networking.k8s.io, kind: NetworkPolicy}
+    - {group: policy, kind: PodDisruptionBudget}

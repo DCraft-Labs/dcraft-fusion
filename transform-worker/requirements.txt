@@ -1,0 +1,54 @@
+duckdb==1.4.5
+redis==5.0.4
+psycopg2-binary==2.9.9
+# Source DB drivers for InitialLoadTask._fetch_rows (direct source fetch,
+# added in v1.2.16 — replaces the non-existent /internal/data-proxy/fetch
+# proxy). pymysql for MySQL sources, pymongo for MongoDB sources.
+pymysql==1.1.1
+pymongo==4.7.3
+# orjson: C-implemented JSON encoder used in iceberg_writer.py's
+# _coerce_rows_to_decimal_columns to flatten MongoDB nested sub-documents/
+# arrays (e.g. customers.address, customers.tags) into strings for Arrow's
+# pa.string() columns. Measured live: stdlib json.dumps on this path cost
+# ~0.8s per 80k-row chunk for a collection with 2 nested fields (customers),
+# making it the dominant cost in the initial-load "convert" phase (~76% of
+# a chunk's convert time) — a cost the flat orders/products collections
+# never hit since they have no dict/list-valued columns.
+orjson==3.10.7
+# pyiceberg 0.11.1 requires pyarrow>=17.0.0 (bumped from 16.0.0 alongside the
+# pyiceberg upgrade below — see that comment for why).
+pyarrow==17.0.0
+polars==0.20.23
+# Upgraded from 0.7.1 specifically to get a REAL, correctly-implemented
+# table.maintenance.expire_snapshots() (added in 0.11) — 0.7.1 had no
+# snapshot-expiry API at all, and the old code's defensive
+# hasattr(table, "expire_snapshots") check was always False, so snapshots
+# accumulated forever. 0.11.1 also renamed the old "s3" extra to "s3fs" and
+# split pyarrow into its own extra (previously bundled) — both listed below.
+# NOTE: rewrite_manifests() and remove_orphan_files() still do NOT exist in
+# pyiceberg as of 0.11.1 (confirmed via direct source inspection) — the old
+# code comment claiming rewrite_manifests() "added in 0.11+" was wrong.
+pyiceberg[glue,s3fs,pyarrow]==0.11.1
+requests==2.31.0
+# v1.3.9: cdc_stream_consumer.py's _get_batch_config() calls the
+# control-plane's internal cdc-batch-config endpoint via httpx (matching
+# the same client already used by cdc-workers/control-plane for their own
+# internal-API calls). Confirmed live this was missing: every fetch failed
+# with "No module named 'httpx'", silently caught and falling back to the
+# per_event default -- meaning a connection's configured cdc_batch_mode=
+# per_batch was never actually being honored.
+httpx==0.26.0
+paramiko==3.4.0
+cryptography==42.0.7
+SQLAlchemy==2.0.30
+alembic==1.13.1
+boto3==1.34.101
+tenacity==8.3.0
+prometheus-client==0.20.0
+# s3fs is required by PyIceberg's fsspec-based S3 FileIO — the IO backend
+# pyiceberg resolves to for Nessie/REST/Hive catalogs backed by MinIO/S3.
+# Without it, table.append()/upsert()/delete() raise "ModuleNotFoundError:
+# No module named 's3fs'" on the first CDC write (iceberg_writer.py
+# IcebergWriter._apply). 2024.6.1 satisfies pyiceberg 0.11.1's own
+# s3fs>=2023.1.0 requirement.
+s3fs==2024.6.1

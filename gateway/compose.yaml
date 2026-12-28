@@ -1,0 +1,5 @@
+# Both gateways and policyd on one network. Settings: the README of each folder.
+name: dcraft-gateways
+include:
+  - path: [queryflux/compose.yaml, queryflux/together.yaml]
+  - path: [agentgateway/compose.yaml, agentgateway/together.yaml]

@@ -1,0 +1,148 @@
+{{- if .Values.gateways.models.enabled }}
+{{- if not .Values.policyd.enabled }}{{ fail "gateways.models needs policyd.enabled: without it nothing would reach the model" }}{{ end }}
+{{- $g := .Values.gateways.models }}
+{{- $name := include "fusion-cdc.fullname" . }}
+{{- $tls := .Values.policyd.tls.secretName }}
+{{- $swap := dict "host: policyd:8181" (printf "host: %s-policyd:%s" $name (ternary "8443" "8181" (ne $tls ""))) }}
+{{- if $tls }}
+{{- /* Encrypted, and the gateway checks the name in the certificate. Both places where it asks. */}}
+{{- range $indent := list 8 14 }}
+{{- $pad := repeat $indent " " }}
+{{- $auth := printf "%sbackendAuth:\n%s  key:\n%s    value: \"$POLICYD_TOKEN\"" $pad $pad $pad }}
+{{- $_ := set $swap $auth (printf "%s\n%sbackendTLS:\n%s  root: /etc/policyd-ca/ca.crt\n%s  hostname: %s-policyd" $auth $pad $pad $pad $name) }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-model-gateway
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+data:
+  models.yaml: |
+    {{- include "fusion-cdc.gatewayFile" (dict "root" $ "file" "files/agentgateway/models.yaml" "swap" $swap) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-model-gateway
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: model-gateway
+spec:
+  replicas: {{ $g.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "fusion-cdc.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: model-gateway
+  template:
+    metadata:
+      labels:
+        {{- include "fusion-cdc.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: model-gateway
+      annotations:
+        checksum/gateway: {{ printf "%s%s%s" (.Files.Get "files/agentgateway/models.yaml") (toYaml $g) $tls | sha256sum }}
+    spec:
+      {{- include "fusion-cdc.placement" $ | nindent 6 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "fusion-cdc.podSecurity" 65532 | nindent 8 }}
+      containers:
+        - name: model-gateway
+          image: {{ .Values.gateways.ai.agentgateway.image | quote }}
+          args: ["-f", "/etc/agentgateway/models.yaml"]
+          env:
+            {{- include "fusion-cdc.gatewayOIDC" . | nindent 12 }}
+            - name: MODEL_NAME
+              value: {{ required "gateways.models.name is required" $g.name | quote }}
+            - name: MODEL_URL
+              value: {{ required "gateways.models.url is required" $g.url | quote }}
+            # Only this pod holds the key of the model provider.
+            {{- include "fusion-cdc.secretEnv" (dict "root" $ "keys" (list "POLICYD_TOKEN" "MODEL_API_KEY")) | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: config
+              mountPath: /etc/agentgateway
+            {{- if $tls }}
+            - name: policyd-ca
+              mountPath: /etc/policyd-ca
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml $g.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: {{ $name }}-model-gateway
+        {{- if $tls }}
+        - name: policyd-ca
+          secret:
+            secretName: {{ $tls | quote }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-model-gateway
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "fusion-cdc.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: model-gateway
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+{{- if $g.ingress.host }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-model-gateway
+  labels:
+    {{- include "fusion-cdc.labels" . | nindent 4 }}
+  {{- with $g.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $g.ingress.className }}
+  tls:
+    - hosts: [{{ $g.ingress.host | quote }}]
+      secretName: {{ required "gateways.models.ingress.tlsSecret is required: tokens must not travel unencrypted" $g.ingress.tlsSecret }}
+  rules:
+    - host: {{ $g.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}-model-gateway
+                port:
+                  name: http
+{{- end }}
+{{- end }}

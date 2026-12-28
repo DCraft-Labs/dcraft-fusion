@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "basics": [{}],
+    "steps": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "elements": [
+          {
+            "name": "before",
+            "type": "Microsoft.Common.InfoBox",
+            "visible": true,
+            "options": {"icon": "Info", "text": "Before you go on, make the namespace dcraft and the secret in it with secret.sh. The product does not start without it."}
+          },
+          {
+            "name": "existing",
+            "type": "Microsoft.Solutions.ResourceSelector",
+            "label": "AKS cluster",
+            "resourceType": "Microsoft.ContainerService/managedClusters",
+            "toolTip": "A cluster in the resource group that you chose",
+            "constraints": {"required": true},
+            "options": {"filter": {"subscription": "onBasics", "location": "onBasics"}}
+          },
+          {
+            "name": "extensionResourceName",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Release name",
+            "defaultValue": "dcraft",
+            "toolTip": "The same name that you gave to secret.sh",
+            "constraints": {"required": true, "regex": "^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$", "validationMessage": "Small letters, digits and hyphens, 30 at most"},
+            "visible": true
+          }
+        ]
+      },
+      {"name": "product", "label": "Product", "elements": []}
+    ],
+    "outputs": {
+      "location": "[location()]",
+      "clusterResourceName": "[steps('cluster').existing.name]",
+      "extensionResourceName": "[steps('cluster').extensionResourceName]"
+    }
+  }
+}

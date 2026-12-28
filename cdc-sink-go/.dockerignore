@@ -1,0 +1,5 @@
+bench/
+e2e/
+.claude-flow/
+*.test
+cdc-sink
